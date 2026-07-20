@@ -29,8 +29,11 @@ async function checkOnboarding(): Promise<boolean> {
 
   // 如果未完成引导，打开引导页
   if (!local.hasCompletedOnboarding) {
-    console.log('[Background] Opening onboarding page...');
-    chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') });
+    // TODO(Hopper benchmark): keep the original onboarding/GPU benchmark,
+    // but do not launch it until gpu-benchmark.ts measures optical-flow work
+    // instead of Anime4K shader presets.
+    // chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') });
+    console.log('[Background] Hopper benchmark is temporarily disabled.');
     return true;
   }
 
@@ -99,9 +102,5 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === 'SETTINGS_UPDATED') {
     console.log('[Background] Settings updated, checking DNR rules...');
     updateDNRuleset();
-  } else if (request.type === 'OPEN_OPTIONS_PAGE') {
-    chrome.runtime.openOptionsPage();
-  } else if (request.type === 'OPEN_ONBOARDING') {
-    chrome.tabs.create({ url: chrome.runtime.getURL('onboarding.html') });
   }
 });

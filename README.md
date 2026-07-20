@@ -1,115 +1,135 @@
-# Anime4K WebExtension
+# MVTools WebGPU Frame Interpolator
 
-中文 | [English](./README.en.md) | [日本語](./README.ja.md) | [Русский](./README.ru.md)
+在 Chromium 瀏覽器中使用 WebGPU 即時補幀的實驗性擴充套件。專案將 VapourSynth MVTools 的 **MVT_LQ 固定配置**改寫為 WGSL compute shaders，在本機 GPU 完成運動估計、遮罩建立與中間幀合成，不需要 AI 模型或雲端服務。
 
-[![Edge Store Users](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmicrosoftedge.microsoft.com%2Faddons%2Fgetproductdetailsbycrxid%2Fffopffngebibpmeodlhhkdlaejnmdlam&query=%24.activeInstallCount&style=flat-square&label=edge%E7%94%A8%E6%88%B7)](https://microsoftedge.microsoft.com/addons/detail/anime4k-webextension/ffopffngebibpmeodlhhkdlaejnmdlam) [![Chrome Web Store Users](https://img.shields.io/chrome-web-store/users/hpmbccepehpoanjpjkamfdpdkbmfmhek?style=flat-square&label=chrome%E7%94%A8%E6%88%B7)](https://chromewebstore.google.com/detail/anime4k-webextension/hpmbccepehpoanjpjkamfdpdkbmfmhek) [![Mozilla Add-on Users](https://img.shields.io/amo/users/anime4k-webextension?style=flat-square&label=Firefox%E7%94%A8%E6%88%B7)](https://addons.mozilla.org/firefox/addon/anime4k-webextension/) [![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/chenmozhijin/Anime4K-WebExtension/total?style=flat-square&label=GitHub%E4%B8%8B%E8%BD%BD)](https://github.com/chenmozhijin/Anime4K-WebExtension/releases/latest)
+> 目前仍是開發／測試版本。它不是原生 MVTools DLL、VapourSynth 外掛或完整 MVTools API 的直接封裝，而是針對瀏覽器 WebGPU 管線所做的固定配置行為移植。
 
-利用Anime4K实时超分辨率算法显著提升动漫视频画质，逐帧呈现更清晰锐利的视觉体验！
+## 功能
 
-## 功能特性
+- 全 WebGPU 運算：影像金字塔、雙向區塊匹配、Recalculate、遮擋遮罩與 BlockFPS 合成。
+- 原影片解析度輸入與合成，不先縮小影片畫面。
+- 無模型補幀，不需要下載 ONNX、RIFE 或 TensorRT 模型。
+- 補幀目標：來源 ×2、60 FPS、120 FPS 與 24–240 FPS 自訂值。
+- 運動分析品質：穩定模式與精確模式。
+- x2 模式依來源幀時間鎖相，依序呈現原始幀與 midpoint。
+- 固定 FPS 模式預先快取所需相位，避免每次畫面刷新重算 BlockFPS。
+- 影片解析度變更時自動重建 WebGPU 資源。
+- 可選擇常駐效能資訊，或僅在嚴重掉幀／錯誤時顯示。
 
-- 🚀 WebGPU 实时超分: 依托先进的 WebGPU 技术，在浏览器端实现低延迟、高性能的视频实时超分辨率增强。
-- ⚡ 多档性能预设: 提供 快速/均衡/质量/极致 四种预设模式，并支持自定义模式，灵活平衡画质提升与硬件负载。
-- 📊 硬件性能评估: 内置 GPU 基准测试，为您推荐最适合您的硬件的超分档位。
-- 📏 灵活分辨率控制: 支持 2x/4x/8x 倍率放大，亦可锁定 2K/4K 等目标分辨率，满足多样化观影需求。
-- ✨ 一键增强: 视频播放器自动浮现紫色「✨ 超分」按钮，一键开启画质飞跃。
-- 🛡️ 广泛兼容: 适配 Shadow DOM、iframe 及跨域视频源，突破技术限制，覆盖绝大多数视频网站。
-- 📋 按需启用机制: 支持精准白名单策略，仅在指定站点生效，避免资源浪费与页面干扰。
-- 🌈 现代化 UI 设计: 遵循 Material Design 规范，自适应 浅色/深色/跟随系统 主题，视觉体验舒适流畅。
-- 🌐 国际化支持: 支持中、英、日、俄等多国语言，服务全球用户。
+## MVT_LQ 配置
 
-> [!WARNING]
-> 此拓展无法作用于有Encrypted Media Extensions (EME) 或 DRM 保护的视频网站，如Netflix。
+目前 WGSL 管線針對下列固定行為實作：
 
-## 使用指南
+- Super：`pel=1`、`hpad=16`、`vpad=16`、`rfilter=2`、YUV420 chroma。
+- Analyse：32×32 block、雙向多層搜尋、true motion penalties。
+- Recalculate：16×16 block、雙向向量細化。
+- BlockFPS：mode 3、雙向遮擋遮罩、scene-change fallback。
 
-### 安装扩展
+詳細參數位於 [`src/core/mvtools-wgsl/mvt-lq-profile.ts`](src/core/mvtools-wgsl/mvt-lq-profile.ts)。
 
-#### 从应用商店安装（推荐）
+## 安裝
 
-- [![GitHub Release](https://img.shields.io/github/v/release/chenmozhijin/Anime4K-WebExtension?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/chenmozhijin/Anime4K-WebExtension/releases/latest)
-- [![Edge Store Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmicrosoftedge.microsoft.com%2Faddons%2Fgetproductdetailsbycrxid%2Fffopffngebibpmeodlhhkdlaejnmdlam&query=%24.version&style=flat-square&label=Edge%E6%89%A9%E5%B1%95%E5%95%86%E5%BA%97)](https://microsoftedge.microsoft.com/addons/detail/anime4k-webextension/ffopffngebibpmeodlhhkdlaejnmdlam)
-- [![Chrome Web Store Version](https://img.shields.io/chrome-web-store/v/hpmbccepehpoanjpjkamfdpdkbmfmhek?style=flat-square&label=Chrome%E5%BA%94%E7%94%A8%E5%95%86%E5%BA%97)](https://chromewebstore.google.com/detail/anime4k-webextension/hpmbccepehpoanjpjkamfdpdkbmfmhek)
-- [![Mozilla Add-on Version](https://img.shields.io/amo/v/anime4k-webextension?style=flat-square&label=Firefox%E9%99%84%E5%8A%A0%E7%BB%84%E4%BB%B6)](https://addons.mozilla.org/firefox/addon/anime4k-webextension/)
+### 從原始碼編譯
 
-> [!NOTE]
->
-> 1. 点击上面的徽章跳转到商店页面
-> 2. 由于审核流程，商店中的版本可能不是最新版。如需最新版，请使用预构建包或从源码构建。
+需求：
 
-#### 使用预构建包
+- Node.js 18 或更新版本。
+- 支援 WebGPU 的最新版 Chrome 或 Edge。
+- 可用的獨立或內建 GPU 與近期驅動程式。
 
-1. 前往[GitHub Releases](https://github.com/chenmozhijin/Anime4K-WebExtension/releases/latest)页面
-2. 在"Assets"部分下载最新构建的 `anime4k-webextension.zip`
-3. 解压zip文件
-4. 在浏览器中加载解压后的目录：
-   - Chrome: 打开拓展页面(`chrome://extensions`) → 启用"开发者模式" → "加载已解压的扩展程序" → 选择解压后的目录
-   - Edge: 打开拓展页面(`edge://extensions`) → 启用"开发人员模式" → "加载解压缩的扩展" → 选择解压后的目录
+```bash
+npm install
+npm run build:chrome
+```
 
-#### 从源码安装
+接著：
 
-1. 克隆本仓库
-2. 运行 `npm install` 安装依赖
-3. 运行 `npm run build` 构建项目
-4. 在浏览器中加载构建好的扩展：
-   - Chrome: 打开拓展页面(`chrome://extensions`) → 启用"开发者模式" → "加载已解压的扩展程序" → 选择项目中的 `dist` 目录
-   - Edge: 打开拓展页面(`edge://extensions`) → 启用"开发人员模式" → "加载解压缩的扩展" → 选择项目中的 `dist` 目录
+1. 開啟 `chrome://extensions` 或 `edge://extensions`。
+2. 啟用「開發人員模式」。
+3. 選擇「載入未封裝項目」。
+4. 選取專案中的 `dist-chrome` 目錄。
+5. 開啟影片頁面，點擊影片左側的「✨ MVTools 補幀」。
 
-### 一、初次设置 (Onboarding)
+修改程式後必須重新執行 build、在擴充套件頁面按重新載入，並完整刷新影片頁面。
 
-安装扩展后，会自动打开引导页面。为了获得最佳体验，请跟随指引完成设置：
+## 使用模式
 
-1.  **GPU 性能基准测试**：扩展会运行一段简短的基准测试 (目标: 1080p -> 4K 24fps)，评估您的显卡性能。
-2.  **推荐档位**：根据测试结果，扩展会自动为您推荐合适的性能档位 (Performance Tier)：
-    *   🚀 **流畅**: 适合集成显卡或老旧设备，优先保证流畅度。
-    *   ⚖️ **均衡**: 平衡画质与性能，适合大多数中端设备。
-    *   🎨 **画质**: 提供更好的画面细节，适合独立显卡用户。
-    *   🔬 **极致**: 最高画质，需要较强的显卡性能支持。
-3.  **确认应用**：您可以接受推荐，也可以手动选择其他档位。
+| 模式 | 行為 | 適用情境 |
+| --- | --- | --- |
+| 來源 ×2 | 每組來源幀合成一張 midpoint | 最低合成負載 |
+| 60 FPS | 依媒體時間格預算中間相位 | 一般 60 Hz 播放環境 |
+| 120 FPS | 預算更多中間相位 | 高更新率螢幕與高效能 GPU |
+| 自訂 | 24–240 FPS | 測試指定輸出節奏 |
 
-### 二、日常使用
+Popup 中另有：
 
-1.  **启用增强**：在支持的视频网站（如 Bilibili, YouTube 等）播放视频。
-2.  **点击开关**：将鼠标悬停在视频播放器上，左侧会浮现一个 **「✨ 超分」** 按钮。
-    *   点击按钮启用增强，按钮状态会依次显示为 “⏳ 启动中...” → “❌ 取消”。
-    *   按钮在鼠标移开后会自动半透明或隐藏，以免遮挡画面。
+- **顯示效能資訊**：讓影片左側狀態列常駐。
+- **異常時自動顯示**：嚴重掉幀或執行錯誤時暫時顯示狀態列。
 
-### 三、快捷设置面板
+未開啟常駐資訊時，狀態列會在啟用後顯示約三秒；滑鼠移入影片或點擊按鈕可再次顯示。
 
-点击浏览器工具栏中的 Anime4K 扩展图标，打开弹出面板：
+## 狀態列
 
-*   **性能档位 (Performance Tier)**: 快速切换四个预设档位。
-    *   *注意：当选择了“自定义模式”时，性能档位将不可用，因为自定义模式由具体的着色器组合决定。*
-*   **增强模式 (Enhancement Mode)**:
-    *   **内置模式**: 如 Mode A, Mode B, Mode C 等经典 Anime4K 预设。
-    *   **自定义模式**: 您自己创建或导入的高级模式。
-*   **分辨率 (Resolution)**: 设置输出分辨率目标（x2 倍率或固定 1080p/4K 等）。
-*   **白名单 (Whitelist)**:
-    *   快速将当前页面、域名或父路径加入白名单。
-    *   启用/禁用全局白名单功能。
+範例：
 
-### 四、高级选项
+```text
+MVT_LQ WGSL 補幀中 · 48 FPS · target 48 · src 24.0 · flow 18 ms · synth 2 ms · cache 1 · skip 0
+```
 
-点击面板底部的 **“设置”** 按钮进入详细设置页面：
+- `FPS`：實際提交的畫面切換數。
+- `target`：選定的目標幀率。
+- `src`：瀏覽器回報的來源幀率。
+- `flow`：運動分析提交的完成延遲；GPU 排隊時也會包含等待時間。
+- `synth`：快取中間幀的提交完成延遲。
+- `cache`：目前來源區間已建立的中間相位數。
+- `skip`：診斷週期內因工作佇列飽和而略過的來源幀數。
 
-#### 1. 常规设置 (General)
-*   **外观**: 切换 浅色/深色 主题。
-*   **兼容性**: 开启 **"跨域兼容模式"** (Cross-Origin Mode)，用于修复因浏览器安全策略导致无法增强的视频（常见于嵌套的第三方播放器）。
+## 開發與驗證
 
-#### 2. 性能设置 (Performance)
-*   **GPU 测试**: 随时重新运行基准测试，更新您的性能评分。
-*   **当前档位**: 查看当前生效的性能配置。
+```bash
+npx tsc --noEmit
+npm run build:chrome
+npx webpack --config webpack.synthetic.config.js
+```
 
-#### 3. 增强模式 (Enhancement Modes)
-*   **可视化编辑器**: 创建全新的自定义模式。
-*   **拖拽排序**: 调整着色器 (Shader) 的应用顺序，或调整模式列表顺序。
-*   **分享配置**: 导入/导出您的自定义模式配置 (JSON 格式)。
+`tests/` 包含：
 
-#### 4. 白名单管理 (Whitelist)
-*   **规则管理**: 查看、编辑或删除已添加的网址规则。
-*   **支持通配符**: 使用 `*` 匹配多个页面（如 `*.bilibili.com/*`）。
+- 合成移動場景測試。
+- Super／Analyse／Recalculate／BlockFPS 的 golden-data 比對頁面。
+- 管線 benchmark。
+- 產生 VapourSynth MVTools v29 golden data 的 Python 工具。
 
-## 致谢
+瀏覽器 WebGPU 無法可靠地在一般無 GPU 的 headless CI 中執行，因此 shader runtime 與視覺節奏仍需在實際瀏覽器／GPU 上驗證。
 
-- [bloc97/Anime4K](https://github.com/bloc97/Anime4K)
-- [Anime4K-WebGPU](https://github.com/Anime4KWebBoost/Anime4K-WebGPU)
+## 已知限制
+
+- DRM／EME 保護影片通常無法被擴充套件複製到 WebGPU texture。
+- 部分跨來源影片會受到 CORS 限制；相容模式也無法繞過伺服器或 DRM 政策。
+- 高解析度、120 FPS 或精確分析模式可能超出 GPU 即時預算。
+- 網站更換影片元素或解析度時，畫面可能短暫回到原始影片等待管線重建。
+- 這是 MVT_LQ 固定配置移植，不包含 MVTools 的所有參數、格式與濾鏡。
+
+## 專案結構
+
+```text
+src/core/mvt-lq-renderer.ts       WebGPU 管線、媒體時鐘與呈現排程
+src/core/mvtools-wgsl/            MVT_LQ WGSL passes
+src/core/video-enhancer.ts        影片生命週期與錯誤復原
+src/core/overlay-manager.ts       Canvas、按鈕與狀態列
+src/ui/popup/                     幀率、品質與狀態列設定
+tests/                            合成、golden-data 與 benchmark 測試
+```
+
+## 來源與授權
+
+- 本 repository 與組合後的擴充套件依 [GPL-2.0-or-later](LICENSE) 發布。
+- 擴充套件基板源自 [chenmozhijin/Anime4K-WebExtension](https://github.com/chenmozhijin/Anime4K-WebExtension)，其原始部分的 MIT 授權文字保留於 [LICENSE-MIT](LICENSE-MIT)。
+- 運動估計與 BlockFPS 行為參考 [pinterf/mvtools](https://github.com/pinterf/mvtools) 與 VapourSynth MVTools；`src/core/mvtools-wgsl/` 中標示 `SPDX-License-Identifier: GPL-2.0-or-later` 的檔案依 GPL-2.0-or-later 發布。
+- 使用與散布時請同時保留 repository 內的授權聲明及各上游專案聲明。
+
+## 致謝
+
+- [pinterf/mvtools](https://github.com/pinterf/mvtools)
+- [dubhater/vapoursynth-mvtools](https://github.com/dubhater/vapoursynth-mvtools)
+- [hooke007/mpv_PlayKit](https://github.com/hooke007/mpv_PlayKit)
+- [chenmozhijin/Anime4K-WebExtension](https://github.com/chenmozhijin/Anime4K-WebExtension)

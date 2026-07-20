@@ -34,7 +34,12 @@ const DEFAULT_SYNCED_SETTINGS: SyncedSettings = {
   whitelistEnabled: false,
   whitelist: [],
   customModes: [],
-  enableCrossOriginFix: false,
+  enableCrossOriginFix: true,
+  interpolationFrameRateMode: '60',
+  customInterpolationFps: 60,
+  motionAnalysisQuality: 'stable',
+  showPerformanceOverlay: false,
+  showOverlayOnAnomaly: true,
 };
 
 const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
@@ -72,6 +77,11 @@ export async function getSyncedSettings(): Promise<SyncedSettings> {
       'whitelist',
       'customModes',
       'enableCrossOriginFix',
+      'interpolationFrameRateMode',
+      'customInterpolationFps',
+      'motionAnalysisQuality',
+      'showPerformanceOverlay',
+      'showOverlayOnAnomaly',
     ], (data) => {
       resolve({
         selectedModeId: data.selectedModeId ?? DEFAULT_SYNCED_SETTINGS.selectedModeId,
@@ -80,6 +90,11 @@ export async function getSyncedSettings(): Promise<SyncedSettings> {
         whitelist: data.whitelist ?? DEFAULT_SYNCED_SETTINGS.whitelist,
         customModes: data.customModes ?? DEFAULT_SYNCED_SETTINGS.customModes,
         enableCrossOriginFix: data.enableCrossOriginFix ?? DEFAULT_SYNCED_SETTINGS.enableCrossOriginFix,
+        interpolationFrameRateMode: data.interpolationFrameRateMode ?? DEFAULT_SYNCED_SETTINGS.interpolationFrameRateMode,
+        customInterpolationFps: data.customInterpolationFps ?? DEFAULT_SYNCED_SETTINGS.customInterpolationFps,
+        motionAnalysisQuality: data.motionAnalysisQuality ?? DEFAULT_SYNCED_SETTINGS.motionAnalysisQuality,
+        showPerformanceOverlay: data.showPerformanceOverlay ?? DEFAULT_SYNCED_SETTINGS.showPerformanceOverlay,
+        showOverlayOnAnomaly: data.showOverlayOnAnomaly ?? DEFAULT_SYNCED_SETTINGS.showOverlayOnAnomaly,
       });
     });
   });
@@ -173,6 +188,11 @@ export async function saveSettings(settings: Partial<Anime4KWebExtSettings>): Pr
     'whitelist',
     'customModes',
     'enableCrossOriginFix',
+    'interpolationFrameRateMode',
+    'customInterpolationFps',
+    'motionAnalysisQuality',
+    'showPerformanceOverlay',
+    'showOverlayOnAnomaly',
   ];
 
   const localKeys: (keyof LocalSettings)[] = [

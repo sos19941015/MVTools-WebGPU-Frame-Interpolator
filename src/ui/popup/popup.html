@@ -1,105 +1,71 @@
-<!DOCTYPE html>
-<html lang="__MSG_@@ui_locale__">
-
+<!doctype html>
+<html lang="zh-Hant">
 <head>
-  <title data-i18n="extensionName"></title>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MVTools WebGPU 補幀</title>
 </head>
-
 <body>
-  <div class="card">
-    <div class="card-header">
-      <h3 data-i18n="extensionName"></h3>
-    </div>
+  <main class="card">
+    <header>
+      <span class="logo">◉</span>
+      <div>
+        <h1>MVTools WebGPU 補幀</h1>
+        <p>無模型光流 · 原解析度合成</p>
+      </div>
+    </header>
 
-    <div class="card-body">
-      <!-- 档位选择器 -->
-      <div class="setting-group">
-        <label data-i18n="performanceTierLabel">Performance Tier</label>
-        <div class="tier-selector">
-          <button class="tier-btn" data-tier="performance">
-            <span class="tier-icon">🚀</span>
-            <span class="tier-label" data-i18n="tierPerformance">Fast</span>
-          </button>
-          <button class="tier-btn" data-tier="balanced">
-            <span class="tier-icon">⚖️</span>
-            <span class="tier-label" data-i18n="tierBalanced">Balanced</span>
-          </button>
-          <button class="tier-btn" data-tier="quality">
-            <span class="tier-icon">🎨</span>
-            <span class="tier-label" data-i18n="tierQuality">Quality</span>
-          </button>
-          <button class="tier-btn" data-tier="ultra">
-            <span class="tier-icon">🔬</span>
-            <span class="tier-label" data-i18n="tierUltra">Ultra</span>
-          </button>
-        </div>
+    <section class="status">
+      <span class="status-dot"></span>
+      <div>
+        <strong>擴充套件已就緒</strong>
+        <p>到影片左側點擊「✨ MVTools 補幀」啟用</p>
+      </div>
+    </section>
+
+    <section class="settings" aria-label="補幀設定">
+      <label for="frame-rate-mode">目標幀率</label>
+      <select id="frame-rate-mode">
+        <option value="auto">自動（螢幕更新率）</option>
+        <option value="x2">來源 ×2</option>
+        <option value="60">60 FPS</option>
+        <option value="120">120 FPS</option>
+        <option value="custom">自訂</option>
+      </select>
+
+      <div id="custom-fps-row" class="custom-fps" hidden>
+        <label for="custom-fps">自訂 FPS</label>
+        <input id="custom-fps" type="number" min="24" max="240" step="1" inputmode="numeric">
       </div>
 
-      <!-- 模式选择器 -->
-      <div class="setting-group">
-        <label id="mode-label" for="mode-select" data-i18n="enhancementModeLabel">Enhancement Mode</label>
-        <select id="mode-select" aria-labelledby="mode-label">
-          <!-- 模式选项将由 popup.ts 动态填充 -->
-        </select>
-      </div>
+      <label for="analysis-quality">運動分析品質</label>
+      <select id="analysis-quality">
+        <option value="stable">穩定（推薦）</option>
+        <option value="exact">精確（較高負載）</option>
+      </select>
 
-      <!-- 分辨率选择器 -->
-      <div class="setting-group">
-        <label id="resolution-label" for="resolution-select" data-i18n="resolutionLabel">Resolution</label>
-        <select id="resolution-select" aria-labelledby="resolution-label">
-          <option value="x2">x2</option>
-          <option value="x4">x4</option>
-          <option value="x8">x8</option>
-          <option value="720p">720p</option>
-          <option value="1080p">1080p</option>
-          <option value="2k">2K (1440p)</option>
-          <option value="4k">4K (2160p)</option>
-          <option value="native" data-i18n="nativeResolution">Native</option>
-        </select>
-      </div>
+      <label class="toggle-row" for="show-performance-overlay">
+        <input id="show-performance-overlay" type="checkbox">
+        <span>
+          <strong>顯示效能資訊</strong>
+          <small>讓 FPS、flow、skip 狀態列保持顯示</small>
+        </span>
+      </label>
 
-      <!-- 保存按钮 -->
-      <button id="save-settings" class="btn-primary" data-i18n="saveAndApply">Save and apply SR settings</button>
+      <label class="toggle-row" for="show-overlay-on-anomaly">
+        <input id="show-overlay-on-anomaly" type="checkbox">
+        <span>
+          <strong>異常時自動顯示</strong>
+          <small>嚴重掉幀或執行錯誤時顯示狀態列</small>
+        </span>
+      </label>
 
-      <!-- 白名单区域 -->
-      <div class="whitelist-section">
-        <div class="whitelist-toggle">
-          <label for="whitelist-toggle" data-i18n="whitelistEnable">Enable Whitelist</label>
-          <label class="switch">
-            <input type="checkbox" id="whitelist-toggle">
-            <span class="slider"></span>
-          </label>
-        </div>
+      <p id="setting-hint" class="setting-hint"></p>
+      <p id="save-status" class="save-status" role="status" aria-live="polite"></p>
+    </section>
 
-        <div class="whitelist-buttons">
-          <button id="add-current-page">
-            <span class="btn-icon">📄</span>
-            <span data-i18n="addCurrentPage">Page</span>
-          </button>
-          <button id="add-current-domain">
-            <span class="btn-icon">🌐</span>
-            <span data-i18n="addCurrentDomain">Domain</span>
-          </button>
-          <button id="add-parent-path">
-            <span class="btn-icon">📁</span>
-            <span data-i18n="addParentPath">Path</span>
-          </button>
-        </div>
-      </div>
-
-      <button id="open-settings" data-i18n="openSettings">Settings</button>
-    </div>
-  </div>
-
-  <footer id="extension-footer">
-    <a href="https://github.com/chenmozhijin/Anime4K-WebExtension" target="_blank" rel="noopener">Anime4K
-      WebExtension</a>
-    <span> • </span>
-    <span id="version-info"></span>
-  </footer>
-
+    <p class="note">使用 WebGPU 估算運動，並以影片原始解析度合成中間幀。</p>
+    <footer>版本 <span id="version"></span></footer>
+  </main>
 </body>
-
 </html>

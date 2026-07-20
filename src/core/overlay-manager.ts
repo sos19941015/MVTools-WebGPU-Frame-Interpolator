@@ -12,6 +12,8 @@ export class OverlayManager {
   private button: HTMLButtonElement;
   private canvas?: HTMLCanvasElement;
   private hideButtonTimeout?: number;
+  private performanceOverlayVisible = false;
+  private readonly boundRevealOverlay = () => this.showTemporarily();
 
   private attachmentStrategy: 'sibling' | 'body' = 'sibling';
   private boundUpdatePosition?: () => void;
@@ -22,6 +24,7 @@ export class OverlayManager {
 
   // 用于标识 overlay host 元素的属性名
   private static readonly HOST_MARKER_ATTR = 'data-anime4k-overlay-host';
+  private static readonly CANVAS_MARKER_ATTR = 'data-hopper-overlay-canvas';
 
   /**
    * 创建并返回一个 OverlayManager 实例。
@@ -29,6 +32,14 @@ export class OverlayManager {
    * @param video 目标视频元素
    */
   public static create(video: HTMLVideoElement): OverlayManager {
+    // Extension reloads can orphan the old canvas after its content-script
+    // context is destroyed. Restore the source video before creating a new UI.
+    video.style.opacity = '';
+    video.removeAttribute('data-anime4k-applied');
+    document.querySelectorAll(`[${OverlayManager.CANVAS_MARKER_ATTR}]`).forEach(canvas => {
+      canvas.remove();
+    });
+
     // 防御性检查：清理可能存在的旧 overlay host
     const parent = video.parentElement;
     if (parent) {
@@ -64,6 +75,8 @@ export class OverlayManager {
     // 3. 在 Shadow DOM 内创建按钮和样式
     this.button = this.createButtonInShadow();
     this.injectStyles();
+    this.video.addEventListener('pointerenter', this.boundRevealOverlay);
+    this.button.addEventListener('pointerdown', this.boundRevealOverlay);
 
     // 4. 初始化监听器
     this.resizeObserver = new ResizeObserver(() => this.updatePosition());
@@ -78,6 +91,7 @@ export class OverlayManager {
 
     // 立即执行一次以确定初始位置
     this.updatePosition();
+    this.showTemporarily();
 
     // 延迟检测，确保初始渲染完成
     setTimeout(() => this.detectAndSwitchStrategy(), 100);
@@ -141,13 +155,28 @@ export class OverlayManager {
     }
 
     // 每次位置更新时，都短暂显示按钮
-    if (this.hideButtonTimeout) {
-      clearTimeout(this.hideButtonTimeout);
+  }
+
+  public setPerformanceOverlayVisible(visible: boolean): void {
+    this.performanceOverlayVisible = visible;
+    this.button.classList.toggle('force-visible', visible);
+    if (visible) {
+      if (this.hideButtonTimeout) clearTimeout(this.hideButtonTimeout);
+      this.hideButtonTimeout = undefined;
+      this.button.classList.remove('show-initially');
+    } else {
+      this.showTemporarily();
     }
+  }
+
+  public showTemporarily(durationMs = 3000): void {
+    if (this.performanceOverlayVisible) return;
+    if (this.hideButtonTimeout) clearTimeout(this.hideButtonTimeout);
     this.button.classList.add('show-initially');
     this.hideButtonTimeout = window.setTimeout(() => {
       this.button.classList.remove('show-initially');
-    }, 3000);
+      this.hideButtonTimeout = undefined;
+    }, durationMs);
   }
 
   /**
@@ -220,6 +249,7 @@ export class OverlayManager {
     }
 
     this.canvas = document.createElement('canvas');
+    this.canvas.setAttribute(OverlayManager.CANVAS_MARKER_ATTR, '');
     this.canvas.width = this.video.videoWidth;
     this.canvas.height = this.video.videoHeight;
     this.canvas.style.pointerEvents = 'none';
@@ -276,7 +306,9 @@ export class OverlayManager {
     this.resizeObserver.disconnect();
     this.mutationObserver.disconnect();
 
+    this.video.removeEventListener('pointerenter', this.boundRevealOverlay);
     this.video = newVideo;
+    this.video.addEventListener('pointerenter', this.boundRevealOverlay);
 
     // 根据附加策略重新插入 host（detach 时已从 DOM 移除）
     if (this.attachmentStrategy === 'sibling') {
@@ -306,6 +338,8 @@ export class OverlayManager {
     this.resizeObserver.disconnect();
     this.mutationObserver.disconnect();
     this.host.remove();
+    this.video.removeEventListener('pointerenter', this.boundRevealOverlay);
+    this.button.removeEventListener('pointerdown', this.boundRevealOverlay);
     this.hideCanvas();
 
     // 如果切换到了 body 策略，移除额外的监听器
@@ -324,7 +358,8 @@ export class OverlayManager {
 
   private createButtonInShadow(): HTMLButtonElement {
     const button = document.createElement('button');
-    button.innerText = chrome.i18n.getMessage('enhanceButton');
+    button.innerText = '✨ MVTools 補幀';
+    button.dataset.state = 'idle';
     button.classList.add(ANIME4K_BUTTON_CLASS);
     button.part = 'button'; // 暴露给外部样式 (如果需要)
     this.shadowRoot.appendChild(button);
@@ -362,8 +397,28 @@ export class OverlayManager {
         opacity: 1;
       }
 
+      .${ANIME4K_BUTTON_CLASS}.force-visible {
+        opacity: 0.92;
+      }
+
       .${ANIME4K_BUTTON_CLASS}:hover {
         opacity: 1 !important;
+      }
+
+      .${ANIME4K_BUTTON_CLASS}[data-state="loading"] {
+        background-color: #8a5a00;
+      }
+
+      .${ANIME4K_BUTTON_CLASS}[data-state="ready"] {
+        background-color: #1769aa;
+      }
+
+      .${ANIME4K_BUTTON_CLASS}[data-state="active"] {
+        background-color: #137333;
+      }
+
+      .${ANIME4K_BUTTON_CLASS}[data-state="error"] {
+        background-color: #b3261e;
       }
     `;
     this.shadowRoot.appendChild(style);

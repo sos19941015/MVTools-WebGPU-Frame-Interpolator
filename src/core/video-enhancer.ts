@@ -1,5 +1,5 @@
 import { getSettings, getEffectsForMode } from '../utils/settings';
-import { Renderer } from './renderer';
+import { MVToolsRenderer } from './mvt-lq-renderer';
 import { ANIME4K_APPLIED_ATTR } from '../constants';
 import { Dimensions, Anime4KWebExtSettings, EnhancementMode } from '../types';
 import { OverlayManager } from './overlay-manager';
@@ -9,10 +9,13 @@ import { OverlayManager } from './overlay-manager';
  * 负责管理单个视频元素的增强状态、渲染实例和资源清理
  */
 export class VideoEnhancer {
-  private renderer: Renderer | null = null;
+  private renderer: MVToolsRenderer | null = null;
   private currentModeId: string | null = null;
   private overlay: OverlayManager;
   private button: HTMLButtonElement;
+  private resolutionRestartPending = false;
+  private showPerformanceOverlay = false;
+  private showOverlayOnAnomaly = true;
 
   private constructor(private video: HTMLVideoElement) {
     this.overlay = OverlayManager.create(this.video);
@@ -51,7 +54,10 @@ export class VideoEnhancer {
     this.video.crossOrigin = 'anonymous';
 
     const currentTime = this.video.currentTime;
-    const originalSrc = this.video.src;
+    const originalSrc = this.video.currentSrc || this.video.src;
+    if (!originalSrc) {
+      throw new Error('找不到影片來源，無法套用跨網域相容模式。');
+    }
     const isPaused = this.video.paused;
 
     return new Promise<void>((resolve, reject) => {
@@ -92,16 +98,17 @@ export class VideoEnhancer {
       return;
     }
 
-    this.button.innerText = chrome.i18n.getMessage('enhancing');
+    this.setButtonState('loading', '⏳ 啟動 MVTools…');
     this.button.disabled = true;
     this.fixAttempted = false; // 重置修复尝试标志
 
     const settings = await getSettings();
+    this.applyOverlaySettings(settings);
 
     try {
       if (settings.enableCrossOriginFix) {
         // --- 第一道防线：前置检查 ---
-        const videoUrl = this.video.src;
+        const videoUrl = this.video.currentSrc || this.video.src;
         if (videoUrl && videoUrl.startsWith('http') && !this.video.crossOrigin) {
           try {
             const videoOrigin = new URL(videoUrl).origin;
@@ -118,20 +125,20 @@ export class VideoEnhancer {
       // --- Core operation ---
       await this.initRenderer();
       this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
-      this.button.innerText = chrome.i18n.getMessage('cancelEnhance');
+      this.setButtonState('ready', '🔵 MVTools 已就緒');
 
     } catch (error) {
       const err = error as Error;
       const isCrossOriginError = err.name === 'SecurityError' && err.message.includes('tainted');
 
-      if (isCrossOriginError && settings.enableCrossOriginFix && !this.fixAttempted) {
+      if (isCrossOriginError && !this.fixAttempted) {
         // --- 第二道防线：错误兜底 ---
         console.warn('[Anime4KWebExt] Fallback: Caught a SecurityError. Attempting to fix and retry...');
         try {
           await this.fixCrossOrigin();
           await this.initRenderer(); // 重试
           this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
-          this.button.innerText = chrome.i18n.getMessage('cancelEnhance');
+          this.setButtonState('ready', '🔵 MVTools 已就緒');
         } catch (retryError) {
           console.error('[Anime4KWebExt] Enhancer failed even after retry:', retryError);
           this.disableEnhancement();
@@ -171,16 +178,16 @@ export class VideoEnhancer {
     }
 
     const settings = await getSettings();
+    this.applyOverlaySettings(settings);
 
     const { selectedModeId, enhancementModes, targetResolutionSetting } = settings;
     const selectedMode = enhancementModes.find((m: EnhancementMode) => m.id === selectedModeId) || enhancementModes.find((m: EnhancementMode) => m.isBuiltIn)!;
     this.currentModeId = selectedMode.id;
 
-    const targetDimensions = this.calculateTargetDimensions(
-      this.video.videoWidth,
-      this.video.videoHeight,
-      targetResolutionSetting
-    );
+    const targetDimensions = {
+      width: this.video.videoWidth,
+      height: this.video.videoHeight,
+    };
 
     const canvas = this.overlay.getCanvas();
     canvas.width = targetDimensions.width;
@@ -189,22 +196,39 @@ export class VideoEnhancer {
     // 根据模式和档位获取实际效果链
     const effects = getEffectsForMode(selectedMode, settings.performanceTier);
 
-    this.renderer = await Renderer.create({
+    this.renderer = await MVToolsRenderer.create({
       video: this.video,
       canvas: canvas,
       effects: effects,
       targetDimensions,
+      frameRateMode: settings.interpolationFrameRateMode,
+      customFrameRate: settings.customInterpolationFps,
+      analysisQuality: settings.motionAnalysisQuality,
       onError: async (error: Error) => {
         console.error('[Anime4KWebExt] Renderer runtime error:', error);
-        const isCrossOriginError = error.name === 'SecurityError' && error.message.includes('tainted');
-        const settings = await getSettings();
-
-        if (isCrossOriginError && !settings.enableCrossOriginFix) {
-          this.showErrorModal(chrome.i18n.getMessage('crossOriginHint') || 'Enhancement failed due to cross-origin restrictions. Please enable Compatibility Mode in the options.', true);
-        } else {
-          this.showErrorModal(chrome.i18n.getMessage('renderError') || 'A rendering error occurred.');
+        if (error.message.startsWith('Video resolution changed.')) {
+          void this.restartAfterResolutionChange();
+          return;
         }
+        const isCrossOriginError = error.name === 'SecurityError' && error.message.includes('tainted');
+
         this.disableEnhancement();
+        if (isCrossOriginError && !this.fixAttempted) {
+          try {
+            await this.fixCrossOrigin(true);
+            await this.initRenderer();
+            this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
+            this.setButtonState('ready', '🔵 MVTools 已就緒');
+            return;
+          } catch (retryError) {
+            console.error('[MVToolsWebGPU] Cross-origin recovery failed:', retryError);
+          }
+        }
+        this.showErrorModal(
+          isCrossOriginError
+            ? '此影片伺服器不允許擷取畫面；已恢復原始影片。'
+            : chrome.i18n.getMessage('renderError') || 'A rendering error occurred.',
+        );
       },
       onFirstFrameRendered: () => {
         this.overlay.showCanvas();
@@ -212,14 +236,49 @@ export class VideoEnhancer {
       onProgress: (stage: string | null) => {
         if (stage === null) {
           // 预热完成，恢复按钮文字
-          this.button.innerText = chrome.i18n.getMessage('cancelEnhance');
+          this.setButtonState('ready', '🔵 MVTools 已就緒');
+        } else if (stage.includes('補幀中')) {
+          this.setButtonState('active', stage);
+          if (this.showOverlayOnAnomaly && this.isSevereDiagnostic(stage)) {
+            this.overlay.showTemporarily();
+          }
         } else {
-          this.button.innerText = stage;
+          this.setButtonState('loading', stage);
         }
       },
     });
 
-    console.log(`[Anime4KWebExt] Renderer initialized with mode: ${selectedMode.name}`);
+    console.log(`[MVToolsWebGPU] Renderer initialized at ${targetDimensions.width}x${targetDimensions.height}`);
+  }
+
+  private async restartAfterResolutionChange(): Promise<void> {
+    if (this.resolutionRestartPending) return;
+    this.resolutionRestartPending = true;
+    this.disableEnhancement();
+    this.setButtonState('loading', '⏳ 等待影片解析度穩定…');
+
+    try {
+      let dimensions = `${this.video.videoWidth}x${this.video.videoHeight}`;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const current = `${this.video.videoWidth}x${this.video.videoHeight}`;
+        if (current === dimensions && this.video.readyState >= this.video.HAVE_METADATA) {
+          break;
+        }
+        dimensions = current;
+      }
+
+      if (!this.video.isConnected) return;
+      await this.initRenderer();
+      this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
+      this.setButtonState('ready', '🔵 MVTools 已依新解析度重建');
+    } catch (error) {
+      console.error('[MVToolsWebGPU] Failed to rebuild after resolution change:', error);
+      this.disableEnhancement();
+      this.showErrorModal((error as Error).message);
+    } finally {
+      this.resolutionRestartPending = false;
+    }
   }
 
   /**
@@ -228,17 +287,17 @@ export class VideoEnhancer {
    * @param newSettings - 最新的设置对象
    */
   public async updateSettings(newSettings: Anime4KWebExtSettings): Promise<void> {
+    this.applyOverlaySettings(newSettings);
     if (!this.renderer) return;
 
     console.log('[Anime4KWebExt] Updating renderer with new settings...');
     const { selectedModeId, enhancementModes, targetResolutionSetting } = newSettings;
     const selectedMode = enhancementModes.find((m: EnhancementMode) => m.id === selectedModeId) || enhancementModes.find((m: EnhancementMode) => m.isBuiltIn)!;
 
-    const newTargetDimensions = this.calculateTargetDimensions(
-      this.video.videoWidth,
-      this.video.videoHeight,
-      targetResolutionSetting
-    );
+    const newTargetDimensions = {
+      width: this.video.videoWidth,
+      height: this.video.videoHeight,
+    };
 
     // 如果目标尺寸变化，更新canvas的大小。这必须在调用渲染器更新之前完成。
     const canvas = this.overlay.getCanvas();
@@ -251,10 +310,20 @@ export class VideoEnhancer {
     // 根据模式和档位获取实际效果链
     const effects = getEffectsForMode(selectedMode, newSettings.performanceTier);
 
+    if (this.renderer.analysisQuality !== newSettings.motionAnalysisQuality) {
+      this.releaseWebGPUResources();
+      this.setButtonState('loading', '正在切換 MVTools 分析品質…');
+      await this.initRenderer();
+      this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
+      return;
+    }
+
     // 调用渲染器统一的配置更新方法，它会智能地处理变更
     this.renderer.updateConfiguration({
       effects: effects,
-      targetDimensions: newTargetDimensions
+      targetDimensions: newTargetDimensions,
+      frameRateMode: newSettings.interpolationFrameRateMode,
+      customFrameRate: newSettings.customInterpolationFps,
     });
 
     this.currentModeId = selectedMode.id;
@@ -342,7 +411,7 @@ export class VideoEnhancer {
     this.overlay.hideCanvas();
     console.log('[Anime4KWebExt] Video opacity after hideCanvas:', this.video.style.opacity);
     this.video.removeAttribute(ANIME4K_APPLIED_ATTR);
-    this.button.innerText = chrome.i18n.getMessage('enhanceButton');
+    this.setButtonState('idle', '✨ MVTools 補幀');
     this.currentModeId = null;
     console.log('[Anime4KWebExt] disableEnhancement completed.');
   }
@@ -369,6 +438,7 @@ export class VideoEnhancer {
    * 显示错误提示框
    */
   private showErrorModal(message: string, showOptionsLink = false): void {
+    this.setButtonState('error', '⚠️ MVTools 失敗');
     const notification = document.createElement('div');
     Object.assign(notification.style, {
       position: 'fixed', top: '20px', right: '20px',
@@ -400,5 +470,31 @@ export class VideoEnhancer {
     document.body.appendChild(notification);
 
     setTimeout(() => notification.remove(), 8000);
+  }
+
+  private setButtonState(
+    state: 'idle' | 'loading' | 'ready' | 'active' | 'error',
+    label: string,
+  ): void {
+    this.button.dataset.state = state;
+    this.button.innerText = label;
+    if (state === 'loading' || state === 'ready' || state === 'idle') {
+      this.overlay.showTemporarily();
+    } else if (state === 'error' && this.showOverlayOnAnomaly) {
+      this.overlay.showTemporarily(8000);
+    }
+  }
+
+  private applyOverlaySettings(settings: Anime4KWebExtSettings): void {
+    this.showPerformanceOverlay = settings.showPerformanceOverlay;
+    this.showOverlayOnAnomaly = settings.showOverlayOnAnomaly;
+    this.overlay.setPerformanceOverlayVisible(this.showPerformanceOverlay);
+  }
+
+  private isSevereDiagnostic(stage: string): boolean {
+    const fps = Number(stage.match(/·\s*(\d+) FPS/)?.[1] ?? 0);
+    const target = Number(stage.match(/target\s+(\d+)/)?.[1] ?? 0);
+    const skipped = Number(stage.match(/skip\s+(\d+)/)?.[1] ?? 0);
+    return skipped >= 3 || (target > 0 && fps > 0 && fps < target * 0.7);
   }
 }

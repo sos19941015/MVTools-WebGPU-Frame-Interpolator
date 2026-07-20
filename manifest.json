@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Anime4K WebExtension",
-  "description": "__MSG_description__",
+  "name": "MVTools WebGPU Frame Interpolator",
+  "description": "Model-free real-time video frame interpolation using WebGPU optical flow.",
   "version": "0.4.0",
   "action": {
     "default_popup": "popup.html",
@@ -12,9 +12,11 @@
       "128": "icons/icon128.png"
     }
   },
-  "options_page": "options.html",
   "background": {
     "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
   },
   "content_scripts": [
     {
@@ -42,7 +44,7 @@
     "rule_resources": [
       {
         "id": "ruleset_1",
-        "enabled": false,
+        "enabled": true,
         "path": "rules.json"
       }
     ]
@@ -56,9 +58,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": [
-        "*.js"
-      ],
+      "resources": ["*.js"],
       "matches": [
         "<all_urls>"
       ]

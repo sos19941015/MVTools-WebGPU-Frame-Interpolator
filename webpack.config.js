@@ -19,7 +19,7 @@ module.exports = (env, argv) => {
     manifest.background.scripts = ['background.js'];
     manifest.browser_specific_settings = {
       gecko: {
-        id: 'anime4k-webextension@chenmozhijin',
+        id: 'mvtools-webgpu-frame-interpolator@sos19941015',
         data_collection_permissions: {
           required: ['none']
         }
@@ -31,8 +31,10 @@ module.exports = (env, argv) => {
   return {
     entry: {
       popup: './src/ui/popup/popup.ts',
-      options: './src/ui/options/options.ts',
-      onboarding: './src/ui/onboarding/onboarding.ts',
+      // TODO(Hopper benchmark): restore these entries when the preserved
+      // onboarding benchmark measures the optical-flow pipeline.
+      // options: './src/ui/options/options.ts',
+      // onboarding: './src/ui/onboarding/onboarding.ts',
       content: './src/content.ts',
       background: './src/background.ts'
     },
@@ -74,16 +76,8 @@ module.exports = (env, argv) => {
         template: './src/ui/popup/popup.html',
         chunks: ['popup'],
       }),
-      new HtmlWebpackPlugin({
-        filename: 'options.html',
-        template: './src/ui/options/options.html',
-        chunks: ['options'],
-      }),
-      new HtmlWebpackPlugin({
-        filename: 'onboarding.html',
-        template: './src/ui/onboarding/onboarding.html',
-        chunks: ['onboarding'],
-      }),
+      // TODO(Hopper benchmark): restore the options/onboarding HtmlWebpackPlugin blocks
+      // together with the commented entries above.
       new MiniCssExtractPlugin({
         filename: '[name].css',
       }),

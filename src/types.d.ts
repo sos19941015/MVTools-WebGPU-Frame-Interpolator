@@ -1,6 +1,9 @@
 // ===== 性能档位类型 =====
 type PerformanceTier = 'performance' | 'balanced' | 'quality' | 'ultra';
 
+type InterpolationFrameRateMode = 'auto' | 'x2' | '60' | '120' | 'custom';
+type MotionAnalysisQuality = 'stable' | 'exact';
+
 // ===== 基础模式类型 =====
 type BaseMode = 'A' | 'B' | 'C' | 'A+A' | 'B+B' | 'C+A';
 
@@ -66,6 +69,11 @@ interface SyncedSettings {
   whitelist: WhitelistRule[];
   customModes: CustomMode[];
   enableCrossOriginFix: boolean;
+  interpolationFrameRateMode: InterpolationFrameRateMode;
+  customInterpolationFps: number;
+  motionAnalysisQuality: MotionAnalysisQuality;
+  showPerformanceOverlay: boolean;
+  showOverlayOnAnomaly: boolean;
 }
 
 // ===== 仅本地存储的设置 (storage.local) =====
@@ -104,4 +112,6 @@ export {
   BuiltInMode,
   CustomMode,
   GPUBenchmarkResult,
+  InterpolationFrameRateMode,
+  MotionAnalysisQuality,
 };
