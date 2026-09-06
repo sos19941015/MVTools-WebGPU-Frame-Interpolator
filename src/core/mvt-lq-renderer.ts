@@ -8,6 +8,7 @@ import { MVTSuperPyramid } from './mvtools-wgsl/super-pyramid';
 import { MVTLqAnalyser } from './mvtools-wgsl/analyse';
 import { MVTLqRecalculator } from './mvtools-wgsl/recalculate';
 import { MVTLqBlockFps } from './mvtools-wgsl/block-fps';
+import { AnimationCadenceDetector } from './animation-cadence-detector';
 
 interface MVToolsRendererOptions {
   video: HTMLVideoElement;
@@ -97,6 +98,9 @@ export class MVToolsRenderer {
   private diagnosticStartedAt = performance.now();
   private diagnosticFrames = 0;
   private diagnosticSkippedSourceFrames = 0;
+  private diagnosticDuplicateSourceFrames = 0;
+  private latestCadenceLength = 1;
+  private readonly cadenceDetector = new AnimationCadenceDetector();
   private destroyed = false;
 
   private constructor(options: MVToolsRendererOptions, device: GPUDevice, useSubgroups: boolean) {
@@ -170,7 +174,10 @@ export class MVToolsRenderer {
     options.onProgress?.('正在初始化 MVT_LQ WebGPU…');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('No WebGPU adapter is available.');
-    const useSubgroups = adapter.features.has('subgroups' as GPUFeatureName);
+    // Keep the portable workgroup-atomic reduction path enabled on every GPU.
+    // Chromium/Dawn may expose `subgroups` on NVIDIA adapters while producing
+    // incorrect motion results on the subgroup shader variant.
+    const useSubgroups = false;
     const device = await adapter.requestDevice({
       requiredFeatures: useSubgroups ? ['subgroups' as GPUFeatureName] : [],
     });
@@ -214,18 +221,34 @@ export class MVToolsRenderer {
 
   private handleVideoFrame = (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata): void => {
     if (this.destroyed) return;
+    let callbackDuration = 0;
     if (this.previousCallbackMediaTime !== null) {
-      const callbackDuration = (metadata.mediaTime - this.previousCallbackMediaTime) * 1000;
+      callbackDuration = (metadata.mediaTime - this.previousCallbackMediaTime) * 1000;
       if (callbackDuration > 5 && callbackDuration < 250) {
         this.sourceFrameDurationMs = this.sourceFrameDurationMs * 0.8 + callbackDuration * 0.2;
+      } else {
+        this.cadenceDetector.reset();
       }
     }
     this.previousCallbackMediaTime = metadata.mediaTime;
+
+    // Animation authored on twos/threes repeats decoded frames on a 24 fps
+    // timeline. Keep the last distinct drawing in the GPU ping-pong pair and
+    // let its full hold duration become the interpolation interval.
+    const cadenceFrame = this.cadenceDetector.classify(this.video);
+    if (cadenceFrame === 'duplicate' && this.frameCount > 0) {
+      this.diagnosticDuplicateSourceFrames++;
+      this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
+      return;
+    }
     // WebGPU preserves submission order, so two queued source pairs can safely
     // reuse the ping-pong textures. Keep a third slot as short jitter headroom;
     // dropping every frame that exceeds one source interval creates visible 12 Hz stalls.
     if (this.frameCount > 0 && this.flowJobsInFlight >= 3) {
       this.diagnosticSkippedSourceFrames++;
+      // The sampled frame was not admitted to the GPU pair. Re-prime the
+      // detector so its reference cannot diverge from the accepted GPU frame.
+      this.cadenceDetector.reset();
       this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
       return;
     }
@@ -248,10 +271,14 @@ export class MVToolsRenderer {
         : (metadata.mediaTime - this.previousMediaTime) * 1000;
       const continuousPair = this.previousMediaTime !== null &&
         observedPairDurationMs > 5 &&
-        observedPairDurationMs <= Math.max(this.sourceFrameDurationMs * 1.6, 20);
+        observedPairDurationMs <= Math.max(this.sourceFrameDurationMs * 3.6, 20);
       if (this.frameCount > 0 && continuousPair) {
         const previousIndex = this.currentFrameIndex;
         this.pairDurationMs = observedPairDurationMs;
+        this.latestCadenceLength = Math.max(1, Math.min(
+          3,
+          Math.round(observedPairDurationMs / this.sourceFrameDurationMs),
+        ));
         this.backwardAnalyser.encode(encoder, this.pyramids[previousIndex], this.pyramids[nextIndex]);
         this.backwardRecalculator.encode(
           encoder,
@@ -293,12 +320,14 @@ export class MVToolsRenderer {
           this.cachedPhases = [];
         } else {
           const targetFps = this.getTargetFrameRate();
-          const maximumCachedPhases = targetFps === null
+          const desiredCachedPhases = targetFps === null
             ? 0
-            : Math.max(0, Math.min(
-              MVToolsRenderer.PHASE_CACHE_SIZE,
-              Math.ceil(targetFps * this.sourceFrameDurationMs / 1000) - 1,
-            ));
+            : Math.max(0, Math.ceil(targetFps * observedPairDurationMs / 1000) - 1);
+          // Cache the whole cadence interval or synthesize on demand. Keeping
+          // only a subset would repeat cached phases and reintroduce judder.
+          const maximumCachedPhases = desiredCachedPhases <= MVToolsRenderer.PHASE_CACHE_SIZE
+            ? desiredCachedPhases
+            : 0;
           const phases = targetFps === null || targetFps > 120 || this.previousMediaTime === null
             ? []
             : this.getCachedPhases(
@@ -335,6 +364,7 @@ export class MVToolsRenderer {
         this.cachedPhases = [];
         this.x2MidpointGeneration = -1;
         this.x2PresentedGeneration = -1;
+        this.latestCadenceLength = 1;
       }
       this.device.queue.submit([encoder.finish()]);
       if (flowTiming) {
@@ -570,9 +600,11 @@ export class MVToolsRenderer {
       this.onProgress?.(
         `🟢 MVT_LQ WGSL 補幀中 · ${fps.toFixed(0)} FPS · target ${targetLabel} · src ${sourceFps.toFixed(1)} · ` +
         `flow ${this.latestFlowMs.toFixed(0)} ms · synth ${this.latestSynthesisMs.toFixed(0)} ms · ` +
-        `cache ${cachedFrameCount} · skip ${this.diagnosticSkippedSourceFrames}`,
+        `cache ${cachedFrameCount} · hold x${this.latestCadenceLength} · ` +
+        `dup ${this.diagnosticDuplicateSourceFrames} · skip ${this.diagnosticSkippedSourceFrames}`,
       );
       this.diagnosticSkippedSourceFrames = 0;
+      this.diagnosticDuplicateSourceFrames = 0;
       this.diagnosticStartedAt = performance.now();
     }
     if (!this.firstFrameRendered) {
@@ -596,7 +628,10 @@ export class MVToolsRenderer {
     this.customFrameRate = options.customFrameRate;
     this.nextRenderAt = 0;
   }
-  public updateVideoSource(video: HTMLVideoElement): void { this.video = video; }
+  public updateVideoSource(video: HTMLVideoElement): void {
+    this.video = video;
+    this.cadenceDetector.reset();
+  }
 
   public destroy(): void {
     if (this.destroyed) return;

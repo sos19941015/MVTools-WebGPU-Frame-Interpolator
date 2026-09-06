@@ -11,6 +11,7 @@
 - 無模型補幀，不需要下載 ONNX、RIFE 或 TensorRT 模型。
 - 補幀目標：來源 ×2、60 FPS、120 FPS 與 24–240 FPS 自訂值。
 - 運動分析品質：穩定模式與精確模式。
+- 動畫拍數感知：保守偵測一拍二／一拍三的重複曝光幀，並以不同原畫之間的完整持續時間補幀。
 - x2 模式依來源幀時間鎖相，依序呈現原始幀與 midpoint。
 - 固定 FPS 模式預先快取所需相位，避免每次畫面刷新重算 BlockFPS。
 - 影片解析度變更時自動重建 WebGPU 資源。
@@ -73,7 +74,7 @@ Popup 中另有：
 範例：
 
 ```text
-MVT_LQ WGSL 補幀中 · 48 FPS · target 48 · src 24.0 · flow 18 ms · synth 2 ms · cache 1 · skip 0
+MVT_LQ WGSL 補幀中 · 60 FPS · target 60 · src 24.0 · flow 5 ms · synth 1 ms · cache 4 · hold x2 · dup 12 · skip 0
 ```
 
 - `FPS`：實際提交的畫面切換數。
@@ -82,6 +83,8 @@ MVT_LQ WGSL 補幀中 · 48 FPS · target 48 · src 24.0 · flow 18 ms · synth 
 - `flow`：運動分析提交的完成延遲；GPU 排隊時也會包含等待時間。
 - `synth`：快取中間幀的提交完成延遲。
 - `cache`：目前來源區間已建立的中間相位數。
+- `hold`：最近兩張不同原畫跨越的來源拍數；`x2`／`x3` 分別表示偵測到一拍二／一拍三。
+- `dup`：診斷週期內辨識並合併的重複曝光幀數。
 - `skip`：診斷週期內因工作佇列飽和而略過的來源幀數。
 
 ## 開發與驗證
