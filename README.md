@@ -29,7 +29,22 @@
 
 ## 安裝
 
+### 從 Releases 下載（推薦）
+
+一般使用者可直接安裝已編譯的版本，**不需要 Node.js，也不需要自行編譯**。請使用支援 WebGPU 的 Chrome 或 Edge，以及可用的 GPU 與驅動程式。
+
+1. 前往 [最新 Release](https://github.com/sos19941015/MVTools-WebGPU-Frame-Interpolator/releases/latest)。
+2. 在 **Assets** 下載 `MVTools-WebGPU-Frame-Interpolator-v版本號.zip`，例如 `MVTools-WebGPU-Frame-Interpolator-v0.5.0.zip`。請選擇此安裝包，而非 GitHub 自動提供的 `Source code (zip)` 或 `Source code (tar.gz)`。
+3. 將 ZIP 解壓縮到固定保留的資料夾。
+4. 開啟 `chrome://extensions` 或 `edge://extensions`，啟用「開發人員模式」。
+5. 選擇「載入未封裝項目」，選取解壓縮後**直接包含 `manifest.json` 的資料夾**。
+6. 開啟或重新整理影片頁面，點擊影片左側的「✨ MVTools 補幀」。
+
+更新時，將新版安裝包解壓縮並覆蓋到原本載入的資料夾，在擴充套件頁面按「重新載入」，再重新整理影片頁面。瀏覽器會持續使用此資料夾，安裝後請保留它。
+
 ### 從原始碼編譯
+
+需要修改程式或自行建置時，才使用此方式。
 
 需求：
 
