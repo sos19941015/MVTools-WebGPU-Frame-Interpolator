@@ -8,7 +8,7 @@ import { MVTSuperPyramid } from './mvtools-wgsl/super-pyramid';
 import { MVTLqAnalyser } from './mvtools-wgsl/analyse';
 import { MVTLqRecalculator } from './mvtools-wgsl/recalculate';
 import { MVTLqBlockFps } from './mvtools-wgsl/block-fps';
-import { AnimationCadenceDetector } from './animation-cadence-detector';
+import { PresentationQueue, TimedPresentation, outputPhases, OutputPhase } from './presentation-queue';
 
 interface MVToolsRendererOptions {
   video: HTMLVideoElement;
@@ -44,7 +44,7 @@ struct VertexOutput { @builtin(position) position: vec4<f32>, }
 `;
 
 export class MVToolsRenderer {
-  private static readonly PHASE_CACHE_SIZE = 4;
+
   private video: HTMLVideoElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly device: GPUDevice;
@@ -58,7 +58,7 @@ export class MVToolsRenderer {
   private readonly backwardRecalculator: MVTLqRecalculator;
   private readonly forwardRecalculator: MVTLqRecalculator;
   private readonly blockFps: MVTLqBlockFps;
-  private readonly phaseCache: Array<{ blockFps: MVTLqBlockFps; displayGroup: GPUBindGroup }>;
+
   private readonly displayPipeline: GPURenderPipeline;
   private readonly blockFpsDisplayGroup: GPUBindGroup;
   private readonly originalDisplayGroups: [GPUBindGroup, GPUBindGroup];
@@ -71,37 +71,37 @@ export class MVToolsRenderer {
   private pairPreviousIndex: 0 | 1 = 0;
   private pairCurrentIndex: 0 | 1 = 1;
   private frameCount = 0;
-  private pairDurationMs = 1000 / 24;
-  private pairCurrentMediaTime = 0;
-  private pairCurrentDisplayTimeMs = 0;
-  private pairReady = false;
+
   private previousMediaTime: number | null = null;
   private previousCallbackMediaTime: number | null = null;
   private sourceFrameDurationMs = 1000 / 24;
   private frameRateMode: InterpolationFrameRateMode;
   private customFrameRate: number;
-  private nextRenderAt = 0;
+
   private previousAnimationFrameTime = 0;
-  private displayRefreshIntervalMs = 1000 / 60;
   public readonly analysisQuality: MotionAnalysisQuality;
   private latestFlowMs = 0;
   private latestSynthesisMs = 0;
-  private flowGeneration = 0;
-  private x2MidpointGeneration = -1;
-  private x2PresentedGeneration = -1;
-  private x2PresentedSlot = -1;
-  private cachedPairGeneration = -1;
-  private cachedPhases: Array<{ phase: number; time256: number; cacheIndex: number }> = [];
+
   private flowJobsInFlight = 0;
-  private displayInFlight = false;
+
   private firstFrameRendered = false;
   private diagnosticStartedAt = performance.now();
   private diagnosticFrames = 0;
   private diagnosticSkippedSourceFrames = 0;
-  private diagnosticDuplicateSourceFrames = 0;
-  private latestCadenceLength = 1;
-  private readonly cadenceDetector = new AnimationCadenceDetector();
   private destroyed = false;
+  private readonly presentations = new PresentationQueue<GPUTexture>();
+  private readonly presentationTextures: GPUTexture[] = [];
+  private readonly freePresentationTextures: GPUTexture[] = [];
+  private presentationEpoch = 0;
+  private diagnosticOriginals = 0;
+  private diagnosticMidpoints = 0;
+  private diagnosticMissed = 0;
+  private presentationDelay = 2 / 24;
+  private presentationClockStarted = false;
+  private autoFrameRate = 60;
+  private refreshSamples: number[] = [];
+  private latestPhaseCount = 0;
 
   private constructor(options: MVToolsRendererOptions, device: GPUDevice, useSubgroups: boolean) {
     this.video = options.video;
@@ -124,7 +124,8 @@ export class MVToolsRenderer {
     if (!context) throw new Error('Unable to create WebGPU canvas context.');
     this.context = context;
     const format = navigator.gpu.getPreferredCanvasFormat();
-    context.configure({ device, format, alphaMode: 'opaque' });
+    context.configure({ device, format, alphaMode: 'opaque',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST });
 
     const createFrame = () => device.createTexture({
       size: [this.width, this.height],
@@ -156,13 +157,6 @@ export class MVToolsRenderer {
       primitive: { topology: 'triangle-list' },
     });
     this.blockFpsDisplayGroup = this.createDisplayGroup(this.blockFps.y, this.blockFps.u, this.blockFps.v);
-    this.phaseCache = Array.from({ length: MVToolsRenderer.PHASE_CACHE_SIZE }, () => {
-      const blockFps = new MVTLqBlockFps(device, this.width, this.height);
-      return {
-        blockFps,
-        displayGroup: this.createDisplayGroup(blockFps.y, blockFps.u, blockFps.v),
-      };
-    });
     this.originalDisplayGroups = this.pyramids.map(pyramid => {
       const level = pyramid.levels[0];
       return this.createDisplayGroup(level.y, level.u, level.v);
@@ -215,40 +209,26 @@ export class MVToolsRenderer {
   }
 
   private start(): void {
+    this.video.addEventListener('seeking', this.handleSeeking);
     this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
     this.animationFrameId = requestAnimationFrame(this.renderLoop);
   }
 
   private handleVideoFrame = (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata): void => {
     if (this.destroyed) return;
-    let callbackDuration = 0;
     if (this.previousCallbackMediaTime !== null) {
-      callbackDuration = (metadata.mediaTime - this.previousCallbackMediaTime) * 1000;
+      const callbackDuration = (metadata.mediaTime - this.previousCallbackMediaTime) * 1000;
+      if (callbackDuration <= 0 || callbackDuration > 250) this.resetPresentations();
       if (callbackDuration > 5 && callbackDuration < 250) {
         this.sourceFrameDurationMs = this.sourceFrameDurationMs * 0.8 + callbackDuration * 0.2;
-      } else {
-        this.cadenceDetector.reset();
       }
     }
     this.previousCallbackMediaTime = metadata.mediaTime;
-
-    // Animation authored on twos/threes repeats decoded frames on a 24 fps
-    // timeline. Keep the last distinct drawing in the GPU ping-pong pair and
-    // let its full hold duration become the interpolation interval.
-    const cadenceFrame = this.cadenceDetector.classify(this.video);
-    if (cadenceFrame === 'duplicate' && this.frameCount > 0) {
-      this.diagnosticDuplicateSourceFrames++;
-      this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
-      return;
-    }
     // WebGPU preserves submission order, so two queued source pairs can safely
     // reuse the ping-pong textures. Keep a third slot as short jitter headroom;
     // dropping every frame that exceeds one source interval creates visible 12 Hz stalls.
     if (this.frameCount > 0 && this.flowJobsInFlight >= 3) {
       this.diagnosticSkippedSourceFrames++;
-      // The sampled frame was not admitted to the GPU pair. Re-prime the
-      // detector so its reference cannot diverge from the accepted GPU frame.
-      this.cadenceDetector.reset();
       this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
       return;
     }
@@ -263,22 +243,25 @@ export class MVToolsRenderer {
         [this.width, this.height],
       );
       const encoder = this.device.createCommandEncoder();
-      let synthesisEncoder: GPUCommandEncoder | null = null;
-      let flowTiming: { generation: number; startedAt: number } | null = null;
+      let flowTiming: { startedAt: number } | null = null;
+      let phases: OutputPhase[] = [];
       this.pyramids[nextIndex].encode(encoder, this.rgbaFrames[nextIndex]);
       const observedPairDurationMs = this.previousMediaTime === null
         ? 0
         : (metadata.mediaTime - this.previousMediaTime) * 1000;
       const continuousPair = this.previousMediaTime !== null &&
         observedPairDurationMs > 5 &&
-        observedPairDurationMs <= Math.max(this.sourceFrameDurationMs * 3.6, 20);
+        observedPairDurationMs <= Math.max(this.sourceFrameDurationMs * 1.6, 20);
       if (this.frameCount > 0 && continuousPair) {
         const previousIndex = this.currentFrameIndex;
-        this.pairDurationMs = observedPairDurationMs;
-        this.latestCadenceLength = Math.max(1, Math.min(
-          3,
-          Math.round(observedPairDurationMs / this.sourceFrameDurationMs),
-        ));
+        phases = outputPhases(this.previousMediaTime!, metadata.mediaTime,
+          this.getTargetFrameRate(), this.frameRateMode === 'x2');
+        this.ensurePresentationTextures(phases.length);
+        if (this.freePresentationTextures.length < phases.length) {
+          this.diagnosticSkippedSourceFrames++;
+          this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
+          return;
+        }
         this.backwardAnalyser.encode(encoder, this.pyramids[previousIndex], this.pyramids[nextIndex]);
         this.backwardRecalculator.encode(
           encoder,
@@ -295,84 +278,16 @@ export class MVToolsRenderer {
         );
         this.pairPreviousIndex = previousIndex;
         this.pairCurrentIndex = nextIndex;
-        this.pairCurrentMediaTime = metadata.mediaTime;
-        this.pairCurrentDisplayTimeMs = metadata.expectedDisplayTime || now;
-        this.pairReady = true;
-        const generation = ++this.flowGeneration;
-        if (this.frameRateMode === 'x2') {
-          synthesisEncoder = this.device.createCommandEncoder();
-          this.blockFps.encode(
-            synthesisEncoder,
-            this.pyramids[previousIndex],
-            this.pyramids[nextIndex],
-            this.backwardRecalculator.vectors,
-            this.forwardRecalculator.vectors,
-            128,
-          );
-          this.x2MidpointGeneration = generation;
-          // Source-lock slot 0 in the video callback itself. rVFC and rAF may
-          // run in either order during the same refresh; leaving both slots to
-          // rAF intermittently skips A and produces only 24-48 distinct frames.
-          this.renderOriginal(previousIndex);
-          this.x2PresentedGeneration = generation;
-          this.x2PresentedSlot = 0;
-          this.cachedPairGeneration = -1;
-          this.cachedPhases = [];
-        } else {
-          const targetFps = this.getTargetFrameRate();
-          const desiredCachedPhases = targetFps === null
-            ? 0
-            : Math.max(0, Math.ceil(targetFps * observedPairDurationMs / 1000) - 1);
-          // Cache the whole cadence interval or synthesize on demand. Keeping
-          // only a subset would repeat cached phases and reintroduce judder.
-          const maximumCachedPhases = desiredCachedPhases <= MVToolsRenderer.PHASE_CACHE_SIZE
-            ? desiredCachedPhases
-            : 0;
-          const phases = targetFps === null || targetFps > 120 || this.previousMediaTime === null
-            ? []
-            : this.getCachedPhases(
-              this.previousMediaTime,
-              metadata.mediaTime,
-              targetFps,
-              maximumCachedPhases,
-            );
-          this.cachedPhases = phases.map((phase, cacheIndex) => ({
-            phase,
-            time256: Math.max(1, Math.min(255, Math.round(phase * 256))),
-            cacheIndex,
-          }));
-          if (this.cachedPhases.length > 0) synthesisEncoder = this.device.createCommandEncoder();
-          for (const cached of this.cachedPhases) {
-            this.phaseCache[cached.cacheIndex].blockFps.encode(
-              synthesisEncoder!,
-              this.pyramids[previousIndex],
-              this.pyramids[nextIndex],
-              this.backwardRecalculator.vectors,
-              this.forwardRecalculator.vectors,
-              cached.time256,
-            );
-          }
-          this.cachedPairGeneration = phases.length > 0 ? generation : -1;
-        }
-        flowTiming = { generation, startedAt: performance.now() };
+        flowTiming = { startedAt: performance.now() };
         this.flowJobsInFlight++;
-      } else if (this.frameCount > 0) {
-        // Do not analyse across dropped source frames. Large temporal gaps trigger
-        // bad-range searches and create a self-amplifying skip/load loop.
-        this.pairReady = false;
-        this.cachedPairGeneration = -1;
-        this.cachedPhases = [];
-        this.x2MidpointGeneration = -1;
-        this.x2PresentedGeneration = -1;
-        this.latestCadenceLength = 1;
       }
       this.device.queue.submit([encoder.finish()]);
       if (flowTiming) {
-        const { generation, startedAt } = flowTiming;
+        const { startedAt } = flowTiming;
         // Fence the motion submission before cached synthesis is queued so the
         // diagnostic can distinguish the two costs without stalling either.
         const motionDone = this.device.queue.onSubmittedWorkDone().then(() => performance.now());
-        if (synthesisEncoder) this.device.queue.submit([synthesisEncoder.finish()]);
+        this.bufferPair(this.previousMediaTime!, metadata.mediaTime, phases);
         const allDone = this.device.queue.onSubmittedWorkDone();
         void Promise.all([motionDone, allDone]).then(([motionCompletedAt]) => {
           this.flowJobsInFlight = Math.max(0, this.flowJobsInFlight - 1);
@@ -396,92 +311,47 @@ export class MVToolsRenderer {
   private renderLoop = (now: DOMHighResTimeStamp): void => {
     if (this.destroyed) return;
     if (this.previousAnimationFrameTime > 0) {
-      const refreshInterval = now - this.previousAnimationFrameTime;
-      if (refreshInterval > 4 && refreshInterval < 40) {
-        this.displayRefreshIntervalMs = this.displayRefreshIntervalMs * 0.8 + refreshInterval * 0.2;
+      const interval = now - this.previousAnimationFrameTime;
+      if (interval > 3 && interval < 40) {
+        this.refreshSamples.push(interval);
+        if (this.refreshSamples.length >= 60) {
+          const sorted = [...this.refreshSamples].sort((a, b) => a - b);
+          const median = sorted[Math.floor(sorted.length / 2)];
+          // Change auto's output grid only after a sustained refresh-rate change.
+          const measured = Math.max(24, Math.min(240, Math.round(1000 / median)));
+          if (Math.abs(measured - this.autoFrameRate) >= 2) {
+            this.autoFrameRate = measured;
+            if (this.frameRateMode === 'auto') this.resetPresentations();
+          }
+          this.refreshSamples.length = 0;
+        }
       }
     }
     this.previousAnimationFrameTime = now;
-    // x2 is source-locked below: each source pair presents exactly A then A/B.
-    // Applying an independently-phased 48 Hz limiter here can skip the midpoint
-    // window entirely on a 60 Hz requestAnimationFrame clock.
-    if (this.frameRateMode !== 'x2' && !this.shouldRenderAt(now)) {
-      this.animationFrameId = requestAnimationFrame(this.renderLoop);
-      return;
-    }
-    // The x2 path only presents cached original/midpoint textures. Waiting for
-    // queue.onSubmittedWorkDone() here also waits for the preceding flow pass,
-    // which unnecessarily drops the midpoint rAF even when flow meets its
-    // 20.8 ms deadline. Other modes still need backpressure because they run a
-    // fresh BlockFPS synthesis for every displayed phase.
-    if (this.displayInFlight && this.frameRateMode !== 'x2' && !this.hasCachedPresentation()) {
-      this.animationFrameId = requestAnimationFrame(this.renderLoop);
-      return;
-    }
     try {
-      if (this.frameCount === 1 || !this.pairReady) {
-        if (this.frameRateMode !== 'x2' ||
-          this.x2PresentedGeneration !== this.flowGeneration ||
-          this.x2PresentedSlot !== 2) {
-          this.renderOriginal(this.currentFrameIndex);
-          this.x2PresentedGeneration = this.flowGeneration;
-          this.x2PresentedSlot = 2;
+      if (!this.video.paused && !this.video.seeking) {
+        const selected = this.presentations.take(this.video.currentTime - this.presentationDelay);
+        for (const frame of selected.dropped) this.freePresentationTextures.push(frame.value);
+        this.diagnosticMissed += selected.dropped.length;
+        if (selected.frame) {
+          const encoder = this.device.createCommandEncoder();
+          encoder.copyTextureToTexture(
+            { texture: selected.frame.value }, { texture: this.context.getCurrentTexture() },
+            [this.width, this.height],
+          );
+          this.device.queue.submit([encoder.finish()]);
+          this.freePresentationTextures.push(selected.frame.value);
+          if (selected.frame.midpoint) this.diagnosticMidpoints++;
+          else this.diagnosticOriginals++;
+          this.recordDisplayedFrame();
         }
-      } else if (this.frameCount >= 2) {
-        // Present one source frame behind real time. video.currentTime is the playback
-        // clock, so this remains stable across callback jitter and playbackRate changes.
-        const elapsedMediaMs = (this.video.currentTime - this.pairCurrentMediaTime) * 1000;
-        const phase = Math.max(0, Math.min(1, elapsedMediaMs / this.pairDurationMs));
-        if (this.frameRateMode === 'x2') {
-          const elapsedDisplayMs = Math.max(0, now - this.pairCurrentDisplayTimeMs);
-          // Pick the rAF nearest to the temporal midpoint. The half-refresh
-          // look-ahead is essential for 24 fps sources whose callbacks alternate
-          // between two and three refresh intervals on a 60 Hz display.
-          const midpointDue = elapsedDisplayMs + this.displayRefreshIntervalMs * 0.5 >=
-            this.pairDurationMs * 0.5;
-          const slot = this.x2PresentedGeneration !== this.flowGeneration
-            ? 0
-            : midpointDue ? 1 : 0;
-          if (this.x2PresentedGeneration !== this.flowGeneration || this.x2PresentedSlot !== slot) {
-            if (slot === 0) {
-              this.renderOriginal(this.pairPreviousIndex);
-            } else if (this.x2MidpointGeneration === this.flowGeneration) {
-              this.submitDisplay(this.blockFpsDisplayGroup);
-            } else {
-              this.renderInterpolated(128);
-            }
-            this.x2PresentedGeneration = this.flowGeneration;
-            this.x2PresentedSlot = slot;
-          }
-        } else if (this.hasCachedPresentation()) {
-          this.renderNearestCachedPhase(phase);
-        } else if (phase <= 0) this.renderOriginal(this.pairPreviousIndex);
-        else if (phase >= 1) this.renderOriginal(this.pairCurrentIndex);
-        else this.renderInterpolated(Math.max(1, Math.min(255, Math.round(phase * 256))));
       }
-    } catch (error) {
-      this.fail(error as Error);
-      return;
-    }
+    } catch (error) { this.fail(error as Error); }
     this.animationFrameId = requestAnimationFrame(this.renderLoop);
   };
 
-  private shouldRenderAt(now: DOMHighResTimeStamp): boolean {
-    const targetFps = this.getTargetFrameRate();
-    if (targetFps === null) return true;
-    const interval = 1000 / targetFps;
-    if (this.nextRenderAt === 0 || now - this.nextRenderAt > interval * 4) {
-      this.nextRenderAt = now;
-    }
-    if (now + 0.25 < this.nextRenderAt) return false;
-    do {
-      this.nextRenderAt += interval;
-    } while (this.nextRenderAt <= now);
-    return true;
-  }
-
-  private getTargetFrameRate(): number | null {
-    if (this.frameRateMode === 'auto') return null;
+  private getTargetFrameRate(): number {
+    if (this.frameRateMode === 'auto') return this.autoFrameRate;
     if (this.frameRateMode === 'x2') {
       return Math.max(24, Math.min(240, 2000 / this.sourceFrameDurationMs));
     }
@@ -491,92 +361,10 @@ export class MVToolsRenderer {
     return Number(this.frameRateMode);
   }
 
-  private getCachedPhases(
-    previousMediaTime: number,
-    currentMediaTime: number,
-    targetFps: number,
-    maximumPhases: number,
-  ): number[] {
-    if (targetFps <= 0 || maximumPhases <= 0 || currentMediaTime <= previousMediaTime) return [];
-    const targetInterval = 1 / targetFps;
-    const pairDuration = currentMediaTime - previousMediaTime;
-    const firstTick = Math.floor(previousMediaTime / targetInterval + 1e-6) + 1;
-    const phases: number[] = [];
-    for (let tick = firstTick; phases.length < maximumPhases; tick++) {
-      const timestamp = tick * targetInterval;
-      if (timestamp >= currentMediaTime - 1e-6) break;
-      const phase = (timestamp - previousMediaTime) / pairDuration;
-      if (phase > 0 && phase < 1) phases.push(phase);
-    }
-    return phases;
-  }
-
-  private hasCachedPresentation(): boolean {
-    return this.frameRateMode !== 'x2' &&
-      this.cachedPairGeneration === this.flowGeneration &&
-      this.cachedPhases.length > 0;
-  }
-
-  private renderNearestCachedPhase(phase: number): void {
-    let nearestDistance = phase;
-    let nearestGroup = this.originalDisplayGroups[this.pairPreviousIndex];
-    for (const cached of this.cachedPhases) {
-      const distance = Math.abs(phase - cached.phase);
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearestGroup = this.phaseCache[cached.cacheIndex].displayGroup;
-      }
-    }
-    if (1 - phase < nearestDistance) {
-      nearestGroup = this.originalDisplayGroups[this.pairCurrentIndex];
-    }
-    this.submitDisplay(nearestGroup);
-  }
-
-  private renderOriginal(index: 0 | 1): void {
-    this.submitDisplay(this.originalDisplayGroups[index]);
-  }
-
-  private renderInterpolated(time256: number): void {
-    const encoder = this.device.createCommandEncoder();
-    this.blockFps.encode(
-      encoder,
-      this.pyramids[this.pairPreviousIndex],
-      this.pyramids[this.pairCurrentIndex],
-      this.backwardRecalculator.vectors,
-      this.forwardRecalculator.vectors,
-      time256,
-    );
-    this.encodeDisplay(encoder, this.blockFpsDisplayGroup);
-    this.device.queue.submit([encoder.finish()]);
-    this.trackDisplaySubmission();
-    this.recordDisplayedFrame();
-  }
-
-  private submitDisplay(group: GPUBindGroup): void {
-    const encoder = this.device.createCommandEncoder();
-    this.encodeDisplay(encoder, group);
-    this.device.queue.submit([encoder.finish()]);
-    // Cached paths only read prepared output textures and all later overwrites
-    // remain queue-ordered. Per-frame completion promises add main-thread jitter and
-    // make source-frame admission depend on presentation callbacks.
-    if (this.frameRateMode !== 'x2' && !this.hasCachedPresentation()) {
-      this.trackDisplaySubmission();
-    }
-    this.recordDisplayedFrame();
-  }
-
-  private trackDisplaySubmission(): void {
-    this.displayInFlight = true;
-    void this.device.queue.onSubmittedWorkDone().then(() => {
-      if (!this.destroyed) this.displayInFlight = false;
-    }).catch(error => this.fail(error as Error));
-  }
-
-  private encodeDisplay(encoder: GPUCommandEncoder, group: GPUBindGroup): void {
+  private encodeDisplay(encoder: GPUCommandEncoder, group: GPUBindGroup, view?: GPUTextureView): void {
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
-        view: this.context.getCurrentTexture().createView(),
+        view: view ?? this.context.getCurrentTexture().createView(),
         loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 },
       }],
     });
@@ -593,18 +381,17 @@ export class MVToolsRenderer {
       const fps = this.diagnosticFrames * 1000 / elapsed;
       const sourceFps = 1000 / this.sourceFrameDurationMs;
       const targetFps = this.getTargetFrameRate();
-      const targetLabel = targetFps === null ? 'auto' : targetFps.toFixed(0);
-      const cachedFrameCount = this.frameRateMode === 'x2' &&
-        this.x2MidpointGeneration === this.flowGeneration ? 1 : this.cachedPhases.length;
+      const targetLabel = targetFps.toFixed(0);
+      const cachedFrameCount = this.latestPhaseCount;
       this.diagnosticFrames = 0;
       this.onProgress?.(
         `🟢 MVT_LQ WGSL 補幀中 · ${fps.toFixed(0)} FPS · target ${targetLabel} · src ${sourceFps.toFixed(1)} · ` +
         `flow ${this.latestFlowMs.toFixed(0)} ms · synth ${this.latestSynthesisMs.toFixed(0)} ms · ` +
-        `cache ${cachedFrameCount} · hold x${this.latestCadenceLength} · ` +
-        `dup ${this.diagnosticDuplicateSourceFrames} · skip ${this.diagnosticSkippedSourceFrames}`,
+        `cache ${cachedFrameCount} · skip ${this.diagnosticSkippedSourceFrames}` +
+        ` · orig ${this.diagnosticOriginals} · mid ${this.diagnosticMidpoints} · miss ${this.diagnosticMissed}`,
       );
       this.diagnosticSkippedSourceFrames = 0;
-      this.diagnosticDuplicateSourceFrames = 0;
+      this.diagnosticOriginals = this.diagnosticMidpoints = this.diagnosticMissed = 0;
       this.diagnosticStartedAt = performance.now();
     }
     if (!this.firstFrameRendered) {
@@ -620,22 +407,31 @@ export class MVToolsRenderer {
     frameRateMode: InterpolationFrameRateMode;
     customFrameRate: number;
   }): void {
-    if (this.frameRateMode !== options.frameRateMode) {
-      this.x2PresentedGeneration = -1;
-      this.x2PresentedSlot = -1;
+    if (this.frameRateMode !== options.frameRateMode || this.customFrameRate !== options.customFrameRate) {
+      this.resetPresentations();
     }
     this.frameRateMode = options.frameRateMode;
     this.customFrameRate = options.customFrameRate;
-    this.nextRenderAt = 0;
+
   }
+  private handleSeeking = (): void => { this.resetPresentations(); };
+
   public updateVideoSource(video: HTMLVideoElement): void {
+    this.video.removeEventListener('seeking', this.handleSeeking);
+    if (this.videoFrameCallbackId !== null) this.video.cancelVideoFrameCallback(this.videoFrameCallbackId);
     this.video = video;
-    this.cadenceDetector.reset();
+    this.resetPresentations();
+    this.previousCallbackMediaTime = null;
+    this.video.addEventListener('seeking', this.handleSeeking);
+    this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
   }
 
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.video.removeEventListener('seeking', this.handleSeeking);
+    this.resetPresentations();
+    this.presentationTextures.forEach(texture => texture.destroy());
     if (this.videoFrameCallbackId !== null) this.video.cancelVideoFrameCallback(this.videoFrameCallbackId);
     if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
     this.rgbaFrames.forEach(texture => texture.destroy());
@@ -645,10 +441,68 @@ export class MVToolsRenderer {
     this.backwardRecalculator.destroy();
     this.forwardRecalculator.destroy();
     this.blockFps.destroy();
-    this.phaseCache.forEach(cache => cache.blockFps.destroy());
+
     this.context.unconfigure();
     this.device.destroy();
   }
 
   private fail(error: Error): void { if (!this.destroyed) this.onError?.(error); }
+
+  private ensurePresentationTextures(required: number): void {
+    // Allocate only what this pair needs. Bound snapshot storage to 192 MiB,
+    // allowing at least four native-size textures for high-resolution inputs.
+    const capacity = Math.max(4, Math.min(64, Math.floor(192 * 1024 * 1024 / (this.width * this.height * 4))));
+    while (this.freePresentationTextures.length < required && this.presentationTextures.length < capacity) {
+      const texture = this.device.createTexture({
+        size: [this.width, this.height], format: navigator.gpu.getPreferredCanvasFormat(),
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      this.presentationTextures.push(texture);
+      this.freePresentationTextures.push(texture);
+    }
+  }
+
+  private resetPresentations(): void {
+    this.presentationEpoch++;
+    this.presentationClockStarted = false;
+    this.presentations.clear();
+    this.freePresentationTextures.length = 0;
+    this.freePresentationTextures.push(...this.presentationTextures);
+    this.previousMediaTime = null;
+    this.latestPhaseCount = 0;
+  }
+
+  private bufferPair(start: number, end: number, phases: OutputPhase[]): void {
+    // Two source intervals of fixed media-time delay give the GPU one full
+    // source interval to finish. Snapshots survive subsequent ping-pong writes.
+    if (!this.presentationClockStarted) {
+      this.presentationDelay = 2 * (end - start);
+      this.presentationClockStarted = true;
+    }
+    const epoch = this.presentationEpoch;
+    const frames: TimedPresentation<GPUTexture>[] = [];
+    this.latestPhaseCount = phases.filter(sample => sample.phase > 1e-6).length;
+    for (const sample of phases) {
+      const texture = this.freePresentationTextures.pop()!;
+      const encoder = this.device.createCommandEncoder();
+      const intermediate = sample.phase > 1e-6;
+      if (intermediate) {
+        this.blockFps.encode(
+          encoder, this.pyramids[this.pairPreviousIndex], this.pyramids[this.pairCurrentIndex],
+          this.backwardRecalculator.vectors, this.forwardRecalculator.vectors,
+          Math.max(1, Math.min(255, Math.round(sample.phase * 256))),
+        );
+      }
+      this.encodeDisplay(encoder, intermediate ? this.blockFpsDisplayGroup
+        : this.originalDisplayGroups[this.pairPreviousIndex], texture.createView());
+      // Submit before the next encode writes the shared BlockFPS uniforms.
+      // Each output is copied into its own snapshot before scratch textures are reused.
+      this.device.queue.submit([encoder.finish()]);
+      frames.push({ value: texture, time: sample.time, ready: false, midpoint: intermediate });
+    }
+    this.presentations.frames.push(...frames);
+    void this.device.queue.onSubmittedWorkDone().then(() => {
+      if (!this.destroyed && epoch === this.presentationEpoch) frames.forEach(frame => { frame.ready = true; });
+    }).catch(error => this.fail(error as Error));
+  }
 }
