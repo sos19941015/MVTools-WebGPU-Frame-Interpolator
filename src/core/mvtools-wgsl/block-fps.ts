@@ -8,7 +8,9 @@ import { MVT_LQ_PROFILE } from './mvt-lq-profile';
 const BLOCK_FPS_SHADER = `
 struct Params {
   width: u32, height: u32, blockWidth: u32, blockHeight: u32,
-  time256: u32, blockSize: u32, maskSourceWidth: u32, maskSourceHeight: u32,
+  time256: u32, blockSize: u32, analysisWidth: u32, analysisHeight: u32,
+  maskSourceWidth: u32, maskSourceHeight: u32, _padding0: u32, _padding1: u32,
+  vectorScaleX: f32, vectorScaleY: f32, _padding2: u32, _padding3: u32,
 }
 @group(0) @binding(0) var sourceY: texture_2d<u32>;
 @group(0) @binding(1) var sourceU: texture_2d<u32>;
@@ -57,21 +59,35 @@ fn synthesize(source:texture_2d<u32>,reference:texture_2d<u32>,position:vec2<u32
     let a=loadClamped(source,vec2<i32>(position));let b=loadClamped(reference,vec2<i32>(position));
     return (a*(256u-params.time256)+b*params.time256)>>8u;
   }
-  let planeBlockSize=params.blockSize/planeRatio;
-  let block=position/planeBlockSize;
+  let nativeAnalysis=params.analysisWidth==params.width&&params.analysisHeight==params.height;
+  let lumaPosition=position*planeRatio;
+  let analysisPosition=select(vec2<u32>(
+      min(params.analysisWidth-1u,u32(f32(lumaPosition.x)*f32(params.analysisWidth)/f32(params.width))),
+      min(params.analysisHeight-1u,u32(f32(lumaPosition.y)*f32(params.analysisHeight)/f32(params.height)))
+    ),lumaPosition,nativeAnalysis);
+  let block=analysisPosition/params.blockSize;
   if(block.x>=params.blockWidth||block.y>=params.blockHeight){
     let a=loadClamped(source,vec2<i32>(position));let b=loadClamped(reference,vec2<i32>(position));
     return (a*(256u-params.time256)+b*params.time256)>>8u;
   }
   let index=block.y*params.blockWidth+block.x;
-  let originLuma=vec2<i32>(block*params.blockSize);
-  let local=vec2<i32>(position-block*planeBlockSize);
   let backward=backwardVectors[index].xy;
   let forward=forwardVectors[index].xy;
   let backwardShift=(backward*i32(256u-params.time256))>>vec2<u32>(8);
   let forwardShift=(forward*i32(params.time256))>>vec2<u32>(8);
-  let referencePosition=(originLuma+backwardShift)/i32(planeRatio)+local;
-  let sourcePosition=(originLuma+forwardShift)/i32(planeRatio)+local;
+  var referencePosition:vec2<i32>;
+  var sourcePosition:vec2<i32>;
+  if(nativeAnalysis){
+    let planeBlockSize=params.blockSize/planeRatio;
+    let originLuma=vec2<i32>(block*params.blockSize);
+    let local=vec2<i32>(position-block*planeBlockSize);
+    referencePosition=(originLuma+backwardShift)/i32(planeRatio)+local;
+    sourcePosition=(originLuma+forwardShift)/i32(planeRatio)+local;
+  }else{
+    let scale=vec2<f32>(params.vectorScaleX,params.vectorScaleY)/f32(planeRatio);
+    referencePosition=vec2<i32>(position)+vec2<i32>(round(vec2<f32>(backwardShift)*scale));
+    sourcePosition=vec2<i32>(position)+vec2<i32>(round(vec2<f32>(forwardShift)*scale));
+  }
   let mcb=loadClamped(reference,referencePosition);
   let mcf=loadClamped(source,sourcePosition);
   let destinationSize=textureDimensions(source);
@@ -102,23 +118,40 @@ export class MVTLqBlockFps {
   private readonly blockWidth: number;
   private readonly blockHeight: number;
 
-  public constructor(private readonly device:GPUDevice,public readonly width:number,public readonly height:number){
-    this.blockWidth=Math.floor(width/MVT_LQ_PROFILE.recalculate.blockSize);
-    this.blockHeight=Math.floor(height/MVT_LQ_PROFILE.recalculate.blockSize);
+  public constructor(
+    private readonly device:GPUDevice,
+    public readonly width:number,
+    public readonly height:number,
+    private readonly analysisWidth=width,
+    private readonly analysisHeight=height,
+  ){
+    this.blockWidth=Math.floor(analysisWidth/MVT_LQ_PROFILE.recalculate.blockSize);
+    this.blockHeight=Math.floor(analysisHeight/MVT_LQ_PROFILE.recalculate.blockSize);
     this.backwardMask=new MVTLqBlockFpsOcclusionMask(device,this.blockWidth,this.blockHeight);
     this.forwardMask=new MVTLqBlockFpsOcclusionMask(device,this.blockWidth,this.blockHeight);
     const usage=GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC;
     this.y=device.createTexture({size:[width,height],format:'r32uint',usage});
     this.u=device.createTexture({size:[width/2,height/2],format:'r32uint',usage});
     this.v=device.createTexture({size:[width/2,height/2],format:'r32uint',usage});
-    this.params=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.params=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.pipeline=device.createComputePipeline({layout:'auto',compute:{module:device.createShaderModule({code:BLOCK_FPS_SHADER}),entryPoint:'main'}});
   }
 
   public encode(encoder:GPUCommandEncoder,source:MVTSuperPyramid,reference:MVTSuperPyramid,backwardVectors:GPUBuffer,forwardVectors:GPUBuffer,time256:number):void{
     this.backwardMask.encode(encoder,backwardVectors,256-time256,true);
     this.forwardMask.encode(encoder,forwardVectors,time256,false);
-    this.device.queue.writeBuffer(this.params,0,new Uint32Array([this.width,this.height,this.blockWidth,this.blockHeight,time256,MVT_LQ_PROFILE.recalculate.blockSize,Math.ceil(this.width/16),Math.ceil(this.height/16)]));
+    const rawParams=new ArrayBuffer(64);
+    const integers=new Uint32Array(rawParams);
+    integers.set([
+      this.width,this.height,this.blockWidth,this.blockHeight,time256,
+      MVT_LQ_PROFILE.recalculate.blockSize,this.analysisWidth,this.analysisHeight,
+      Math.ceil(this.analysisWidth/MVT_LQ_PROFILE.recalculate.blockSize),
+      Math.ceil(this.analysisHeight/MVT_LQ_PROFILE.recalculate.blockSize),
+    ]);
+    const floats=new Float32Array(rawParams);
+    floats[12]=this.width/this.analysisWidth;
+    floats[13]=this.height/this.analysisHeight;
+    this.device.queue.writeBuffer(this.params,0,rawParams);
     const pass=encoder.beginComputePass();pass.setPipeline(this.pipeline);
     pass.setBindGroup(0,this.device.createBindGroup({layout:this.pipeline.getBindGroupLayout(0),entries:[
       {binding:0,resource:source.levels[0].y.createView()},{binding:1,resource:source.levels[0].u.createView()},{binding:2,resource:source.levels[0].v.createView()},

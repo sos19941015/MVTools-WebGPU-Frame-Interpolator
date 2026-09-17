@@ -1,6 +1,11 @@
 import './popup.css';
 import { getSyncedSettings, saveSyncedSettings } from '../../utils/settings';
-import type { InterpolationFrameRateMode, MotionAnalysisQuality } from '../../types';
+import type { InterpolationEngine, InterpolationFrameRateMode, MotionAnalysisQuality } from '../../types';
+
+const ENGINE_HINTS: Record<InterpolationEngine, string> = {
+  'mvt-lq': '目前的穩定引擎，使用區塊運動估計。',
+  dis: '實驗性 Dense Inverse Search；切換後會重新建立 WebGPU 管線。',
+};
 
 const FRAME_RATE_HINTS: Record<InterpolationFrameRateMode, string> = {
   auto: '跟隨瀏覽器實際呈現速度，適合高更新率螢幕。',
@@ -21,6 +26,7 @@ async function notifyActiveTab(): Promise<void> {
 
 document.addEventListener('DOMContentLoaded', async () => {
   const version = document.getElementById('version');
+  const interpolationEngine = document.getElementById('interpolation-engine') as HTMLSelectElement;
   const frameRateMode = document.getElementById('frame-rate-mode') as HTMLSelectElement;
   const customFpsRow = document.getElementById('custom-fps-row') as HTMLElement;
   const customFps = document.getElementById('custom-fps') as HTMLInputElement;
@@ -33,6 +39,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (version) version.textContent = chrome.runtime.getManifest().version;
 
   const settings = await getSyncedSettings();
+  interpolationEngine.value = settings.interpolationEngine;
   frameRateMode.value = settings.interpolationFrameRateMode;
   customFps.value = String(settings.customInterpolationFps);
   analysisQuality.value = settings.motionAnalysisQuality;
@@ -42,7 +49,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const refreshUi = () => {
     const mode = frameRateMode.value as InterpolationFrameRateMode;
     customFpsRow.hidden = mode !== 'custom';
-    hint.textContent = FRAME_RATE_HINTS[mode];
+    hint.textContent = `${ENGINE_HINTS[interpolationEngine.value as InterpolationEngine]} ${FRAME_RATE_HINTS[mode]}`;
   };
 
   const save = async () => {
@@ -53,6 +60,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     saveStatus.textContent = '儲存中…';
     try {
       await saveSyncedSettings({
+        interpolationEngine: interpolationEngine.value as InterpolationEngine,
         interpolationFrameRateMode: mode,
         customInterpolationFps: fps,
         motionAnalysisQuality: quality,
@@ -68,6 +76,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   frameRateMode.addEventListener('change', () => {
+    refreshUi();
+    void save();
+  });
+  interpolationEngine.addEventListener('change', () => {
     refreshUi();
     void save();
   });

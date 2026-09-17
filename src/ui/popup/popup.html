@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MVTools WebGPU 補幀</title>
+  <title>WebGPU 補幀</title>
 </head>
 <body>
   <main class="card">
     <header>
       <span class="logo">◉</span>
       <div>
-        <h1>MVTools WebGPU 補幀</h1>
-        <p>無模型光流 · 原解析度合成</p>
+        <h1>WebGPU 補幀</h1>
+        <p>MVT_LQ / DIS · 原解析度合成</p>
       </div>
     </header>
 
@@ -19,11 +19,17 @@
       <span class="status-dot"></span>
       <div>
         <strong>擴充套件已就緒</strong>
-        <p>到影片左側點擊「✨ MVTools 補幀」啟用</p>
+        <p>到影片左側點擊「✨ WebGPU 補幀」啟用</p>
       </div>
     </section>
 
     <section class="settings" aria-label="補幀設定">
+      <label for="interpolation-engine">補幀引擎</label>
+      <select id="interpolation-engine">
+        <option value="mvt-lq">MVT_LQ（穩定）</option>
+        <option value="dis">DIS WGSL（實驗）</option>
+      </select>
+
       <label for="frame-rate-mode">目標幀率</label>
       <select id="frame-rate-mode">
         <option value="auto">自動（螢幕更新率）</option>

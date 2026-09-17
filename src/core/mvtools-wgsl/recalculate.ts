@@ -15,7 +15,7 @@ struct Params {
   thresholdSad: u32,
   lambda: u32,
   penaltyNew: u32,
-  _padding: u32,
+  useChroma: u32,
 }
 
 @group(0) @binding(0) var sourceY: texture_2d<u32>;
@@ -73,7 +73,7 @@ fn evaluateCandidate(candidate: vec2<i32>, origin: vec2<i32>, localIndex: u32, p
   let reference = loadClamped(referenceY, origin + candidate + offset);
   var sad = select(reference - source, source - reference, source > reference);
 
-  if (localIndex < 64u) {
+  if (params.useChroma != 0u && localIndex < 64u) {
     let chromaOffset = vec2<i32>(i32(localIndex & 7u), i32(localIndex >> 3u));
     let chromaOrigin = origin / 2;
     let chromaVector = candidate / 2;
@@ -201,7 +201,13 @@ export class MVTLqRecalculator {
   private readonly pipeline: GPUComputePipeline;
   private readonly params: GPUBuffer;
 
-  public constructor(private readonly device: GPUDevice, width: number, height: number, useSubgroups = false) {
+  public constructor(
+    private readonly device: GPUDevice,
+    width: number,
+    height: number,
+    useSubgroups = false,
+    private readonly useChroma = true,
+  ) {
     this.blockWidth = Math.floor(width / MVT_LQ_PROFILE.recalculate.blockSize);
     this.blockHeight = Math.floor(height / MVT_LQ_PROFILE.recalculate.blockSize);
     this.pipeline = device.createComputePipeline({
@@ -215,9 +221,15 @@ export class MVTLqRecalculator {
     this.params = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
-  public encode(encoder: GPUCommandEncoder, source: MVTSuperPyramid, reference: MVTSuperPyramid, old: MVTLqVectorLevel): void {
+  public encode(
+    encoder: GPUCommandEncoder,
+    source: MVTSuperPyramid,
+    reference: MVTSuperPyramid,
+    old: MVTLqVectorLevel,
+    sourceLevel = 0,
+  ): void {
     // thsad=200 is scaled from 8x8 to 16x16 and includes both 4:2:0 chroma planes.
-    const effectiveThresholdSad = MVT_LQ_PROFILE.recalculate.thsad * 6;
+    const effectiveThresholdSad = MVT_LQ_PROFILE.recalculate.thsad * (this.useChroma ? 6 : 4);
     this.device.queue.writeBuffer(this.params, 0, new Uint32Array([
       this.blockWidth,
       this.blockHeight,
@@ -226,19 +238,19 @@ export class MVTLqRecalculator {
       effectiveThresholdSad,
       MVT_LQ_PROFILE.recalculate.lambda,
       MVT_LQ_PROFILE.recalculate.pnew,
-      0,
+      this.useChroma ? 1 : 0,
     ]));
     const pass = encoder.beginComputePass();
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: source.levels[0].y.createView() },
-        { binding: 1, resource: source.levels[0].u.createView() },
-        { binding: 2, resource: source.levels[0].v.createView() },
-        { binding: 3, resource: reference.levels[0].y.createView() },
-        { binding: 4, resource: reference.levels[0].u.createView() },
-        { binding: 5, resource: reference.levels[0].v.createView() },
+        { binding: 0, resource: source.levels[sourceLevel].y.createView() },
+        { binding: 1, resource: source.levels[sourceLevel].u.createView() },
+        { binding: 2, resource: source.levels[sourceLevel].v.createView() },
+        { binding: 3, resource: reference.levels[sourceLevel].y.createView() },
+        { binding: 4, resource: reference.levels[sourceLevel].u.createView() },
+        { binding: 5, resource: reference.levels[sourceLevel].v.createView() },
         { binding: 6, resource: { buffer: old.vectors } },
         { binding: 7, resource: { buffer: this.vectors } },
         { binding: 8, resource: { buffer: this.params } },

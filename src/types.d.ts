@@ -3,6 +3,7 @@ type PerformanceTier = 'performance' | 'balanced' | 'quality' | 'ultra';
 
 type InterpolationFrameRateMode = 'auto' | 'x2' | '60' | '120' | 'custom';
 type MotionAnalysisQuality = 'stable' | 'exact';
+type InterpolationEngine = 'mvt-lq' | 'dis';
 
 // ===== 基础模式类型 =====
 type BaseMode = 'A' | 'B' | 'C' | 'A+A' | 'B+B' | 'C+A';
@@ -69,6 +70,7 @@ interface SyncedSettings {
   whitelist: WhitelistRule[];
   customModes: CustomMode[];
   enableCrossOriginFix: boolean;
+  interpolationEngine: InterpolationEngine;
   interpolationFrameRateMode: InterpolationFrameRateMode;
   customInterpolationFps: number;
   motionAnalysisQuality: MotionAnalysisQuality;
@@ -114,4 +116,5 @@ export {
   GPUBenchmarkResult,
   InterpolationFrameRateMode,
   MotionAnalysisQuality,
+  InterpolationEngine,
 };

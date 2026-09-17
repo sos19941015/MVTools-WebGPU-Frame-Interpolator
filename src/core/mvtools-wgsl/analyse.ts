@@ -20,7 +20,11 @@ struct Params {
   penaltyNew: u32,
   penaltyZero: u32,
   searchMode: u32,
-  _padding: u32,
+  padding: u32,
+  sliceWidth: u32,
+  useChroma: u32,
+  _padding0: u32,
+  _padding1: u32,
 }
 
 @group(0) @binding(0) var sourceY: texture_2d<u32>;
@@ -103,7 +107,7 @@ fn evaluateCandidate(
   }
 
   let chromaSize = params.blockSize >> 1u;
-  if (localIndex < chromaSize * chromaSize) {
+  if (params.useChroma != 0u && localIndex < chromaSize * chromaSize) {
     let offset = vec2<i32>(i32(localIndex % chromaSize), i32(localIndex / chromaSize));
     let chromaOrigin = origin / 2;
     let chromaVector = candidate / 2;
@@ -275,10 +279,18 @@ export class MVTLqAnalyser {
   private readonly refinementPipeline: GPUComputePipeline;
   private readonly serialRefiner: MVTLqSerialRefiner;
 
-  public constructor(private readonly device: GPUDevice, superLevels: MVTSuperLevel[], private readonly sliceWidth = 0, useSubgroups = false) {
+  public constructor(
+    private readonly device: GPUDevice,
+    superLevels: MVTSuperLevel[],
+    private readonly sliceWidth = 0,
+    useSubgroups = false,
+    useChroma = true,
+  ) {
     if (superLevels.length === 0) throw new Error('Analyse requires at least one Super level.');
     const coarsestSourceLevel = superLevels.length - 1;
-    this.coarsest = new MVTLqCoarsestAnalyser(device, superLevels[coarsestSourceLevel], useSubgroups);
+    this.coarsest = new MVTLqCoarsestAnalyser(
+      device, superLevels[coarsestSourceLevel], useSubgroups, useChroma,
+    );
     this.refinementPipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module: device.createShaderModule({ code: withOptionalSubgroupReduction(ANALYSE_REFINEMENT_SHADER, useSubgroups) }), entryPoint: 'main' },
@@ -332,7 +344,7 @@ export class MVTLqAnalyser {
         sourceLevel === 0 ? 1 : 0,
         Math.max(1, MVT_LQ_PROFILE.super.hpad >> sourceLevel),
         sliceWidth,
-        0,
+        useChroma ? 1 : 0,
         0,
         0,
       ]);
@@ -352,9 +364,18 @@ export class MVTLqAnalyser {
     }
   }
 
-  public encode(encoder: GPUCommandEncoder, source: MVTSuperPyramid, reference: MVTSuperPyramid): void {
-    const coarsestLevel = source.levels.length - 1;
-    this.coarsest.encode(encoder, source.levels[coarsestLevel], reference.levels[coarsestLevel]);
+  public encode(
+    encoder: GPUCommandEncoder,
+    source: MVTSuperPyramid,
+    reference: MVTSuperPyramid,
+    startLevel = 0,
+  ): void {
+    const coarsestLevel = this.levels.length - 1;
+    this.coarsest.encode(
+      encoder,
+      source.levels[startLevel + coarsestLevel],
+      reference.levels[startLevel + coarsestLevel],
+    );
 
     for (const stage of this.refinements) {
       const level = stage.sourceLevel;
@@ -365,12 +386,12 @@ export class MVTLqAnalyser {
         pass.setBindGroup(0, this.device.createBindGroup({
           layout: this.refinementPipeline.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: source.levels[level].y.createView() },
-            { binding: 1, resource: source.levels[level].u.createView() },
-            { binding: 2, resource: source.levels[level].v.createView() },
-            { binding: 3, resource: reference.levels[level].y.createView() },
-            { binding: 4, resource: reference.levels[level].u.createView() },
-            { binding: 5, resource: reference.levels[level].v.createView() },
+            { binding: 0, resource: source.levels[startLevel + level].y.createView() },
+            { binding: 1, resource: source.levels[startLevel + level].u.createView() },
+            { binding: 2, resource: source.levels[startLevel + level].v.createView() },
+            { binding: 3, resource: reference.levels[startLevel + level].y.createView() },
+            { binding: 4, resource: reference.levels[startLevel + level].u.createView() },
+            { binding: 5, resource: reference.levels[startLevel + level].v.createView() },
             { binding: 6, resource: { buffer: coarse.vectors } },
             { binding: 7, resource: { buffer: stage.vectors } },
             { binding: 8, resource: { buffer: stage.params } },
@@ -381,8 +402,8 @@ export class MVTLqAnalyser {
       }
       this.serialRefiner.encode(
         encoder,
-        source.levels[level],
-        reference.levels[level],
+        source.levels[startLevel + level],
+        reference.levels[startLevel + level],
         coarse.vectors,
         stage.vectors,
         stage.params,

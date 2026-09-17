@@ -1,6 +1,6 @@
 {
   "name": "mvtools-webgpu-frame-interpolator",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Model-free WebGPU optical-flow frame interpolation for browser video.",
   "repository": "https://github.com/sos19941015/MVTools-WebGPU-Frame-Interpolator",
   "license": "GPL-2.0-or-later",

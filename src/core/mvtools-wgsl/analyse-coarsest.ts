@@ -15,6 +15,10 @@ struct Params {
   penaltyNew: u32,
   penaltyZero: u32,
   padding: u32,
+  useChroma: u32,
+  _padding0: u32,
+  _padding1: u32,
+  _padding2: u32,
 }
 
 @group(0) @binding(0) var sourceY: texture_2d<u32>;
@@ -63,7 +67,7 @@ fn evaluateCandidate(
   }
 
   let chromaSize = params.blockSize >> 1u;
-  if (localIndex < chromaSize * chromaSize) {
+  if (params.useChroma != 0u && localIndex < chromaSize * chromaSize) {
     let chromaOffset = vec2<i32>(i32(localIndex % chromaSize), i32(localIndex / chromaSize));
     let chromaOrigin = origin / 2;
     let chromaVector = candidate / 2;
@@ -141,7 +145,12 @@ export class MVTLqCoarsestAnalyser {
   private readonly pipeline: GPUComputePipeline;
   private readonly params: GPUBuffer;
 
-  public constructor(private readonly device: GPUDevice, level: MVTSuperLevel, useSubgroups = false) {
+  public constructor(
+    private readonly device: GPUDevice,
+    level: MVTSuperLevel,
+    useSubgroups = false,
+    useChroma = true,
+  ) {
     this.blockWidth = level.layout.blockWidth;
     this.blockHeight = level.layout.blockHeight;
     this.vectors = device.createBuffer({
@@ -149,10 +158,10 @@ export class MVTLqCoarsestAnalyser {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
     this.params = device.createBuffer({
-      size: 32,
+      size: 48,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    const values = new Uint32Array(8);
+    const values = new Uint32Array(12);
     values.set([
       this.blockWidth,
       this.blockHeight,
@@ -162,6 +171,7 @@ export class MVTLqCoarsestAnalyser {
       MVT_LQ_PROFILE.analyse.pnew,
       MVT_LQ_PROFILE.analyse.pzero,
       Math.max(1, MVT_LQ_PROFILE.super.hpad >> level.layout.level),
+      useChroma ? 1 : 0,
     ]);
     device.queue.writeBuffer(this.params, 0, values);
     this.pipeline = device.createComputePipeline({

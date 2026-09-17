@@ -7,6 +7,7 @@ module.exports = {
     'mvtools-super-test': './tests/mvtools-super-test.ts',
     'mvtools-golden-motion-test': './tests/mvtools-golden-motion-test.ts',
     'mvt-pipeline-benchmark': './tests/mvt-pipeline-benchmark.ts',
+    'dis-synthetic': './tests/dis-synthetic.ts',
   },
   output: {
     filename: '[name].js',

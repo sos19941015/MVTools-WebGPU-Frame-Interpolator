@@ -1,7 +1,8 @@
 import { getSettings, getEffectsForMode } from '../utils/settings';
 import { MVToolsRenderer } from './mvt-lq-renderer';
+import { DisRenderer } from './dis-renderer';
 import { ANIME4K_APPLIED_ATTR } from '../constants';
-import { Dimensions, Anime4KWebExtSettings, EnhancementMode } from '../types';
+import { Dimensions, Anime4KWebExtSettings, EnhancementMode, InterpolationEngine } from '../types';
 import { OverlayManager } from './overlay-manager';
 
 /**
@@ -9,7 +10,8 @@ import { OverlayManager } from './overlay-manager';
  * 负责管理单个视频元素的增强状态、渲染实例和资源清理
  */
 export class VideoEnhancer {
-  private renderer: MVToolsRenderer | null = null;
+  private renderer: MVToolsRenderer | DisRenderer | null = null;
+  private activeEngine: InterpolationEngine | null = null;
   private currentModeId: string | null = null;
   private overlay: OverlayManager;
   private button: HTMLButtonElement;
@@ -98,7 +100,7 @@ export class VideoEnhancer {
       return;
     }
 
-    this.setButtonState('loading', '⏳ 啟動 MVTools…');
+    this.setButtonState('loading', '⏳ 啟動 WebGPU 補幀…');
     this.button.disabled = true;
     this.fixAttempted = false; // 重置修复尝试标志
 
@@ -125,7 +127,7 @@ export class VideoEnhancer {
       // --- Core operation ---
       await this.initRenderer();
       this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
-      this.setButtonState('ready', '🔵 MVTools 已就緒');
+      this.setButtonState('ready', `🔵 ${this.engineLabel(settings.interpolationEngine)} 已就緒`);
 
     } catch (error) {
       const err = error as Error;
@@ -138,7 +140,7 @@ export class VideoEnhancer {
           await this.fixCrossOrigin();
           await this.initRenderer(); // 重试
           this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
-          this.setButtonState('ready', '🔵 MVTools 已就緒');
+          this.setButtonState('ready', `🔵 ${this.engineLabel(settings.interpolationEngine)} 已就緒`);
         } catch (retryError) {
           console.error('[Anime4KWebExt] Enhancer failed even after retry:', retryError);
           this.disableEnhancement();
@@ -196,7 +198,8 @@ export class VideoEnhancer {
     // 根据模式和档位获取实际效果链
     const effects = getEffectsForMode(selectedMode, settings.performanceTier);
 
-    this.renderer = await MVToolsRenderer.create({
+    const RendererClass = settings.interpolationEngine === 'dis' ? DisRenderer : MVToolsRenderer;
+    this.renderer = await RendererClass.create({
       video: this.video,
       canvas: canvas,
       effects: effects,
@@ -218,7 +221,7 @@ export class VideoEnhancer {
             await this.fixCrossOrigin(true);
             await this.initRenderer();
             this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
-            this.setButtonState('ready', '🔵 MVTools 已就緒');
+            this.setButtonState('ready', `🔵 ${this.engineLabel(settings.interpolationEngine)} 已就緒`);
             return;
           } catch (retryError) {
             console.error('[MVToolsWebGPU] Cross-origin recovery failed:', retryError);
@@ -236,7 +239,7 @@ export class VideoEnhancer {
       onProgress: (stage: string | null) => {
         if (stage === null) {
           // 预热完成，恢复按钮文字
-          this.setButtonState('ready', '🔵 MVTools 已就緒');
+          this.setButtonState('ready', `🔵 ${this.engineLabel(settings.interpolationEngine)} 已就緒`);
         } else if (stage.includes('補幀中')) {
           this.setButtonState('active', stage);
           if (this.showOverlayOnAnomaly && this.isSevereDiagnostic(stage)) {
@@ -247,8 +250,9 @@ export class VideoEnhancer {
         }
       },
     });
+    this.activeEngine = settings.interpolationEngine;
 
-    console.log(`[MVToolsWebGPU] Renderer initialized at ${targetDimensions.width}x${targetDimensions.height}`);
+    console.log(`[WebGPUFrameInterpolator] ${this.engineLabel(settings.interpolationEngine)} initialized at ${targetDimensions.width}x${targetDimensions.height}`);
   }
 
   private async restartAfterResolutionChange(): Promise<void> {
@@ -271,7 +275,8 @@ export class VideoEnhancer {
       if (!this.video.isConnected) return;
       await this.initRenderer();
       this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
-      this.setButtonState('ready', '🔵 MVTools 已依新解析度重建');
+      const settings = await getSettings();
+      this.setButtonState('ready', `🔵 ${this.engineLabel(settings.interpolationEngine)} 已依新解析度重建`);
     } catch (error) {
       console.error('[MVToolsWebGPU] Failed to rebuild after resolution change:', error);
       this.disableEnhancement();
@@ -310,9 +315,10 @@ export class VideoEnhancer {
     // 根据模式和档位获取实际效果链
     const effects = getEffectsForMode(selectedMode, newSettings.performanceTier);
 
-    if (this.renderer.analysisQuality !== newSettings.motionAnalysisQuality) {
+    if (this.activeEngine !== newSettings.interpolationEngine ||
+        this.renderer.analysisQuality !== newSettings.motionAnalysisQuality) {
       this.releaseWebGPUResources();
-      this.setButtonState('loading', '正在切換 MVTools 分析品質…');
+      this.setButtonState('loading', `正在切換至 ${this.engineLabel(newSettings.interpolationEngine)}…`);
       await this.initRenderer();
       this.video.setAttribute(ANIME4K_APPLIED_ATTR, 'true');
       return;
@@ -411,8 +417,9 @@ export class VideoEnhancer {
     this.overlay.hideCanvas();
     console.log('[Anime4KWebExt] Video opacity after hideCanvas:', this.video.style.opacity);
     this.video.removeAttribute(ANIME4K_APPLIED_ATTR);
-    this.setButtonState('idle', '✨ MVTools 補幀');
+    this.setButtonState('idle', '✨ WebGPU 補幀');
     this.currentModeId = null;
+    this.activeEngine = null;
     console.log('[Anime4KWebExt] disableEnhancement completed.');
   }
 
@@ -438,7 +445,7 @@ export class VideoEnhancer {
    * 显示错误提示框
    */
   private showErrorModal(message: string, showOptionsLink = false): void {
-    this.setButtonState('error', '⚠️ MVTools 失敗');
+    this.setButtonState('error', '⚠️ WebGPU 補幀失敗');
     const notification = document.createElement('div');
     Object.assign(notification.style, {
       position: 'fixed', top: '20px', right: '20px',
@@ -496,5 +503,9 @@ export class VideoEnhancer {
     const target = Number(stage.match(/target\s+(\d+)/)?.[1] ?? 0);
     const skipped = Number(stage.match(/skip\s+(\d+)/)?.[1] ?? 0);
     return skipped >= 3 || (target > 0 && fps > 0 && fps < target * 0.7);
+  }
+
+  private engineLabel(engine: InterpolationEngine): string {
+    return engine === 'dis' ? 'DIS Alpha' : 'MVT_LQ';
   }
 }

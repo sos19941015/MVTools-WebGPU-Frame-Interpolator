@@ -55,7 +55,7 @@ struct Params {
   blockWidth: u32, blockHeight: u32, coarseBlockWidth: u32, coarseBlockHeight: u32,
   blockSize: u32, searchRadius: i32, lambda: u32, lsad: u32,
   penaltyNew: u32, penaltyZero: u32, searchMode: u32, padding: u32,
-  sliceWidth: u32, _padding0: u32, _padding1: u32, _padding2: u32,
+  sliceWidth: u32, useChroma: u32, _padding1: u32, _padding2: u32,
 }
 @group(0) @binding(0) var sourceY: texture_2d<u32>;
 @group(0) @binding(1) var sourceU: texture_2d<u32>;
@@ -127,7 +127,7 @@ fn evaluate(candidate: vec2<i32>, origin: vec2<i32>, localIndex: u32, penalty: u
     sad += select(b-a,a-b,a>b);
   }
   let chromaSize=params.blockSize>>1u;
-  if (localIndex<chromaSize*chromaSize) {
+  if (params.useChroma!=0u&&localIndex<chromaSize*chromaSize) {
     let offset=vec2<i32>(i32(localIndex%chromaSize),i32(localIndex/chromaSize));
     let co=origin/2; let cv=candidate/2;
     let su=loadClamped(sourceU,co+offset); let ru=loadClamped(referenceU,co+cv+offset);

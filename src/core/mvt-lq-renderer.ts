@@ -43,6 +43,69 @@ struct VertexOutput { @builtin(position) position: vec4<f32>, }
 }
 `;
 
+class MVTMotionPipeline {
+  public readonly backwardAnalyser: MVTLqAnalyser;
+  public readonly forwardAnalyser: MVTLqAnalyser;
+  public readonly backwardRecalculator: MVTLqRecalculator;
+  public readonly forwardRecalculator: MVTLqRecalculator;
+  private blockFpsInstance: MVTLqBlockFps | null = null;
+
+  public constructor(
+    device: GPUDevice,
+    private readonly outputWidth: number,
+    private readonly outputHeight: number,
+    public readonly analysisLevel: number,
+    public readonly analysisWidth: number,
+    public readonly analysisHeight: number,
+    superLevels: MVTSuperPyramid['levels'],
+    sliceWidth: number,
+    useSubgroups: boolean,
+  ) {
+    const levels = superLevels.slice(analysisLevel);
+    const useChroma = analysisLevel === 0;
+    this.backwardAnalyser = new MVTLqAnalyser(device, levels, sliceWidth, useSubgroups, useChroma);
+    this.forwardAnalyser = new MVTLqAnalyser(device, levels, sliceWidth, useSubgroups, useChroma);
+    this.backwardRecalculator = new MVTLqRecalculator(
+      device, analysisWidth, analysisHeight, useSubgroups, useChroma,
+    );
+    this.forwardRecalculator = new MVTLqRecalculator(
+      device, analysisWidth, analysisHeight, useSubgroups, useChroma,
+    );
+  }
+
+  public ensureBlockFps(device: GPUDevice): MVTLqBlockFps {
+    if (!this.blockFpsInstance) {
+      this.blockFpsInstance = new MVTLqBlockFps(
+        device, this.outputWidth, this.outputHeight, this.analysisWidth, this.analysisHeight,
+      );
+    }
+    return this.blockFpsInstance;
+  }
+
+  public encodeFlow(
+    encoder: GPUCommandEncoder,
+    source: MVTSuperPyramid,
+    reference: MVTSuperPyramid,
+  ): void {
+    this.backwardAnalyser.encode(encoder, source, reference, this.analysisLevel);
+    this.backwardRecalculator.encode(
+      encoder, source, reference, this.backwardAnalyser.finest, this.analysisLevel,
+    );
+    this.forwardAnalyser.encode(encoder, reference, source, this.analysisLevel);
+    this.forwardRecalculator.encode(
+      encoder, reference, source, this.forwardAnalyser.finest, this.analysisLevel,
+    );
+  }
+
+  public destroy(): void {
+    this.backwardAnalyser.destroy();
+    this.forwardAnalyser.destroy();
+    this.backwardRecalculator.destroy();
+    this.forwardRecalculator.destroy();
+    this.blockFpsInstance?.destroy();
+  }
+}
+
 export class MVToolsRenderer {
 
   private video: HTMLVideoElement;
@@ -53,14 +116,17 @@ export class MVToolsRenderer {
   private readonly height: number;
   private readonly rgbaFrames: [GPUTexture, GPUTexture];
   private readonly pyramids: [MVTSuperPyramid, MVTSuperPyramid];
-  private readonly backwardAnalyser: MVTLqAnalyser;
-  private readonly forwardAnalyser: MVTLqAnalyser;
-  private readonly backwardRecalculator: MVTLqRecalculator;
-  private readonly forwardRecalculator: MVTLqRecalculator;
-  private readonly blockFps: MVTLqBlockFps;
+  private readonly motionPipelines: MVTMotionPipeline[];
+  private activeMotionPipelineIndex = 0;
+  private calibrationInProgress = false;
+  private calibrated = false;
+  private pendingMotionPipelineIndex: number | null = null;
+  private overBudgetSamples = 0;
+  private underBudgetSamples = 0;
 
   private readonly displayPipeline: GPURenderPipeline;
-  private readonly blockFpsDisplayGroup: GPUBindGroup;
+  private activeBlockFps: MVTLqBlockFps | null = null;
+  private activeBlockFpsDisplayGroup: GPUBindGroup | null = null;
   private readonly originalDisplayGroups: [GPUBindGroup, GPUBindGroup];
   private readonly onError?: (error: Error) => void;
   private readonly onFirstFrameRendered?: () => void;
@@ -140,15 +206,23 @@ export class MVToolsRenderer {
       new MVTSuperPyramid(device, this.width, this.height),
       new MVTSuperPyramid(device, this.width, this.height),
     ];
-    this.onProgress?.('正在建立 MVT_LQ Analyse…');
+    this.onProgress?.('正在建立 MVT_LQ 自動分析管線…');
     const sliceWidth = this.analysisQuality === 'exact' ? 0 : 1;
-    this.backwardAnalyser = new MVTLqAnalyser(device, this.pyramids[0].levels, sliceWidth, useSubgroups);
-    this.forwardAnalyser = new MVTLqAnalyser(device, this.pyramids[0].levels, sliceWidth, useSubgroups);
-    this.onProgress?.('正在建立 MVT_LQ Recalculate…');
-    this.backwardRecalculator = new MVTLqRecalculator(device, this.width, this.height, useSubgroups);
-    this.forwardRecalculator = new MVTLqRecalculator(device, this.width, this.height, useSubgroups);
-    this.onProgress?.('正在建立 MVT_LQ BlockFPS…');
-    this.blockFps = new MVTLqBlockFps(device, this.width, this.height);
+    const candidateLevels = this.pyramids[0].levels
+      .map((level, index) => ({ level, index }))
+      .filter(({ level, index }) => index <= 2 &&
+        (index === 0 || (level.layout.width >= 96 && level.layout.height >= 64)));
+    this.motionPipelines = candidateLevels.map(({ level, index }) => new MVTMotionPipeline(
+      device,
+      this.width,
+      this.height,
+      index,
+      level.layout.width,
+      level.layout.height,
+      this.pyramids[0].levels,
+      sliceWidth,
+      useSubgroups,
+    ));
     const module = device.createShaderModule({ code: DISPLAY_SHADER });
     this.displayPipeline = device.createRenderPipeline({
       layout: 'auto',
@@ -156,7 +230,6 @@ export class MVToolsRenderer {
       fragment: { module, entryPoint: 'fragmentMain', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
     });
-    this.blockFpsDisplayGroup = this.createDisplayGroup(this.blockFps.y, this.blockFps.u, this.blockFps.v);
     this.originalDisplayGroups = this.pyramids.map(pyramid => {
       const level = pyramid.levels[0];
       return this.createDisplayGroup(level.y, level.u, level.v);
@@ -216,6 +289,19 @@ export class MVToolsRenderer {
 
   private handleVideoFrame = (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata): void => {
     if (this.destroyed) return;
+    if (this.calibrationInProgress) {
+      this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
+      return;
+    }
+    if (this.pendingMotionPipelineIndex !== null && this.flowJobsInFlight === 0) {
+      this.activateMotionPipeline(this.pendingMotionPipelineIndex);
+      this.pendingMotionPipelineIndex = null;
+      this.overBudgetSamples = 0;
+      this.underBudgetSamples = 0;
+      this.resetPresentations();
+      const pipeline = this.activeMotionPipeline;
+      this.onProgress?.(`🟡 已調整光流分析為 ${pipeline.analysisWidth}×${pipeline.analysisHeight}`);
+    }
     if (this.previousCallbackMediaTime !== null) {
       const callbackDuration = (metadata.mediaTime - this.previousCallbackMediaTime) * 1000;
       if (callbackDuration <= 0 || callbackDuration > 250) this.resetPresentations();
@@ -254,6 +340,16 @@ export class MVToolsRenderer {
         observedPairDurationMs <= Math.max(this.sourceFrameDurationMs * 1.6, 20);
       if (this.frameCount > 0 && continuousPair) {
         const previousIndex = this.currentFrameIndex;
+        if (!this.calibrated) {
+          this.device.queue.submit([encoder.finish()]);
+          this.previousMediaTime = metadata.mediaTime;
+          this.currentFrameIndex = nextIndex;
+          this.frameCount++;
+          this.calibrationInProgress = true;
+          void this.calibrateMotionPipeline(previousIndex, nextIndex).catch(error => this.fail(error as Error));
+          this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
+          return;
+        }
         phases = outputPhases(this.previousMediaTime!, metadata.mediaTime,
           this.getTargetFrameRate(), this.frameRateMode === 'x2');
         this.ensurePresentationTextures(phases.length);
@@ -262,19 +358,8 @@ export class MVToolsRenderer {
           this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
           return;
         }
-        this.backwardAnalyser.encode(encoder, this.pyramids[previousIndex], this.pyramids[nextIndex]);
-        this.backwardRecalculator.encode(
-          encoder,
-          this.pyramids[previousIndex],
-          this.pyramids[nextIndex],
-          this.backwardAnalyser.finest,
-        );
-        this.forwardAnalyser.encode(encoder, this.pyramids[nextIndex], this.pyramids[previousIndex]);
-        this.forwardRecalculator.encode(
-          encoder,
-          this.pyramids[nextIndex],
-          this.pyramids[previousIndex],
-          this.forwardAnalyser.finest,
+        this.activeMotionPipeline.encodeFlow(
+          encoder, this.pyramids[previousIndex], this.pyramids[nextIndex],
         );
         this.pairPreviousIndex = previousIndex;
         this.pairCurrentIndex = nextIndex;
@@ -295,6 +380,7 @@ export class MVToolsRenderer {
             const allCompletedAt = performance.now();
             this.latestFlowMs = motionCompletedAt - startedAt;
             this.latestSynthesisMs = Math.max(0, allCompletedAt - motionCompletedAt);
+            this.updateAdaptiveAnalysis(this.latestFlowMs);
           }
         }).catch(error => this.fail(error as Error));
       }
@@ -307,6 +393,83 @@ export class MVToolsRenderer {
     }
     this.videoFrameCallbackId = this.video.requestVideoFrameCallback(this.handleVideoFrame);
   };
+
+  private get activeMotionPipeline(): MVTMotionPipeline {
+    return this.motionPipelines[this.activeMotionPipelineIndex];
+  }
+
+  private activateMotionPipeline(index: number): void {
+    this.activeMotionPipelineIndex = index;
+    this.activeBlockFps = this.activeMotionPipeline.ensureBlockFps(this.device);
+    this.activeBlockFpsDisplayGroup = this.createDisplayGroup(
+      this.activeBlockFps.y, this.activeBlockFps.u, this.activeBlockFps.v,
+    );
+  }
+
+  private async calibrateMotionPipeline(previousIndex: 0 | 1, currentIndex: 0 | 1): Promise<void> {
+    try {
+      // Exclude the pyramid upload queued by handleVideoFrame from the motion benchmark.
+      await this.device.queue.onSubmittedWorkDone();
+      const budgetMs = Math.max(8, this.sourceFrameDurationMs * 0.78);
+      let selectedIndex = this.motionPipelines.length - 1;
+      let selectedMs = Number.POSITIVE_INFINITY;
+
+      for (let index = 0; index < this.motionPipelines.length; index++) {
+        const pipeline = this.motionPipelines[index];
+        this.onProgress?.(
+          `🔵 正在測速 ${pipeline.analysisWidth}×${pipeline.analysisHeight}（預算 ${budgetMs.toFixed(0)} ms）`,
+        );
+        const samples: number[] = [];
+        for (let sample = 0; sample < 2; sample++) {
+          const encoder = this.device.createCommandEncoder();
+          pipeline.encodeFlow(encoder, this.pyramids[previousIndex], this.pyramids[currentIndex]);
+          const startedAt = performance.now();
+          this.device.queue.submit([encoder.finish()]);
+          await this.device.queue.onSubmittedWorkDone();
+          samples.push(performance.now() - startedAt);
+        }
+        const conservativeMs = Math.max(...samples);
+        selectedIndex = index;
+        selectedMs = conservativeMs;
+        if (conservativeMs <= budgetMs) break;
+      }
+
+      this.activateMotionPipeline(selectedIndex);
+      this.latestFlowMs = selectedMs;
+      this.calibrated = true;
+      this.previousMediaTime = null;
+      this.resetPresentations();
+      const selected = this.activeMotionPipeline;
+      const scale = Math.round(selected.analysisWidth * 100 / this.width);
+      this.onProgress?.(
+        `🟢 MVT 自動測速完成 · 分析 ${selected.analysisWidth}×${selected.analysisHeight} (${scale}%) · ${selectedMs.toFixed(0)} ms`,
+      );
+    } finally {
+      this.calibrationInProgress = false;
+    }
+  }
+
+  private updateAdaptiveAnalysis(flowMs: number): void {
+    if (!this.calibrated || this.pendingMotionPipelineIndex !== null) return;
+    const budgetMs = Math.max(8, this.sourceFrameDurationMs * 0.78);
+    if (flowMs > budgetMs * 1.08) {
+      this.overBudgetSamples++;
+      this.underBudgetSamples = 0;
+      if (this.overBudgetSamples >= 3 && this.activeMotionPipelineIndex + 1 < this.motionPipelines.length) {
+        this.pendingMotionPipelineIndex = this.activeMotionPipelineIndex + 1;
+      }
+      return;
+    }
+    this.overBudgetSamples = 0;
+    if (flowMs < budgetMs * 0.55 && this.activeMotionPipelineIndex > 0) {
+      this.underBudgetSamples++;
+      if (this.underBudgetSamples >= 240) {
+        this.pendingMotionPipelineIndex = this.activeMotionPipelineIndex - 1;
+      }
+    } else {
+      this.underBudgetSamples = 0;
+    }
+  }
 
   private renderLoop = (now: DOMHighResTimeStamp): void => {
     if (this.destroyed) return;
@@ -383,9 +546,12 @@ export class MVToolsRenderer {
       const targetFps = this.getTargetFrameRate();
       const targetLabel = targetFps.toFixed(0);
       const cachedFrameCount = this.latestPhaseCount;
+      const analysis = this.activeMotionPipeline;
+      const analysisScale = Math.round(analysis.analysisWidth * 100 / this.width);
       this.diagnosticFrames = 0;
       this.onProgress?.(
         `🟢 MVT_LQ WGSL 補幀中 · ${fps.toFixed(0)} FPS · target ${targetLabel} · src ${sourceFps.toFixed(1)} · ` +
+        `analyse ${analysisScale}% ${analysis.analysisWidth}×${analysis.analysisHeight} · ` +
         `flow ${this.latestFlowMs.toFixed(0)} ms · synth ${this.latestSynthesisMs.toFixed(0)} ms · ` +
         `cache ${cachedFrameCount} · skip ${this.diagnosticSkippedSourceFrames}` +
         ` · orig ${this.diagnosticOriginals} · mid ${this.diagnosticMidpoints} · miss ${this.diagnosticMissed}`,
@@ -436,11 +602,7 @@ export class MVToolsRenderer {
     if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
     this.rgbaFrames.forEach(texture => texture.destroy());
     this.pyramids.forEach(pyramid => pyramid.destroy());
-    this.backwardAnalyser.destroy();
-    this.forwardAnalyser.destroy();
-    this.backwardRecalculator.destroy();
-    this.forwardRecalculator.destroy();
-    this.blockFps.destroy();
+    this.motionPipelines.forEach(pipeline => pipeline.destroy());
 
     this.context.unconfigure();
     this.device.destroy();
@@ -487,13 +649,17 @@ export class MVToolsRenderer {
       const encoder = this.device.createCommandEncoder();
       const intermediate = sample.phase > 1e-6;
       if (intermediate) {
-        this.blockFps.encode(
+        if (!this.activeBlockFps || !this.activeBlockFpsDisplayGroup) {
+          throw new Error('MVT BlockFPS was used before automatic calibration completed.');
+        }
+        this.activeBlockFps.encode(
           encoder, this.pyramids[this.pairPreviousIndex], this.pyramids[this.pairCurrentIndex],
-          this.backwardRecalculator.vectors, this.forwardRecalculator.vectors,
+          this.activeMotionPipeline.backwardRecalculator.vectors,
+          this.activeMotionPipeline.forwardRecalculator.vectors,
           Math.max(1, Math.min(255, Math.round(sample.phase * 256))),
         );
       }
-      this.encodeDisplay(encoder, intermediate ? this.blockFpsDisplayGroup
+      this.encodeDisplay(encoder, intermediate ? this.activeBlockFpsDisplayGroup!
         : this.originalDisplayGroups[this.pairPreviousIndex], texture.createView());
       // Submit before the next encode writes the shared BlockFPS uniforms.
       // Each output is copied into its own snapshot before scratch textures are reused.
