@@ -358,7 +358,7 @@ export class OverlayManager {
 
   private createButtonInShadow(): HTMLButtonElement {
     const button = document.createElement('button');
-    button.innerText = '✨ WebGPU 補幀';
+    button.innerText = '✨ open-svpflow 補幀';
     button.dataset.state = 'idle';
     button.classList.add(ANIME4K_BUTTON_CLASS);
     button.part = 'button'; // 暴露给外部样式 (如果需要)

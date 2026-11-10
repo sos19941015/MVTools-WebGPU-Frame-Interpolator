@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "MVTools WebGPU Frame Interpolator",
-  "description": "Model-free real-time video frame interpolation using WebGPU optical flow.",
+  "name": "open-svpflow WASM Frame Interpolator",
+  "description": "Browser video frame interpolation powered by open-svpflow WASM.",
   "version": "0.6.0",
   "action": {
     "default_popup": "popup.html",
@@ -16,7 +16,7 @@
     "service_worker": "background.js"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "content_scripts": [
     {
@@ -58,7 +58,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["*.js"],
+      "resources": ["open-svpflow-host.html"],
       "matches": [
         "<all_urls>"
       ]

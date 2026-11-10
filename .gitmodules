@@ -1,0 +1,3 @@
+[submodule "vendor/open-svpflow"]
+	path = vendor/open-svpflow
+	url = https://github.com/Z1xus/open-svpflow.git

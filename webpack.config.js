@@ -19,7 +19,7 @@ module.exports = (env, argv) => {
     manifest.background.scripts = ['background.js'];
     manifest.browser_specific_settings = {
       gecko: {
-        id: 'mvtools-webgpu-frame-interpolator@sos19941015',
+        id: 'open-svpflow-webgpu-interpolator@local',
         data_collection_permissions: {
           required: ['none']
         }
@@ -30,6 +30,7 @@ module.exports = (env, argv) => {
 
   return {
     entry: {
+      'open-svpflow-host': './src/core/open-svpflow-host.ts',
       popup: './src/ui/popup/popup.ts',
       // TODO(Hopper benchmark): restore these entries when the preserved
       // onboarding benchmark measures the optical-flow pipeline.
@@ -40,6 +41,8 @@ module.exports = (env, argv) => {
     },
     output: {
       filename: '[name].js',
+      chunkFilename: '[name].js',
+      assetModuleFilename: '[name][ext]',
       path: path.resolve(__dirname, 'dist-' + targetBrowser),
       clean: true, // 清理输出目录
     },
@@ -69,6 +72,7 @@ module.exports = (env, argv) => {
           { from: '*.png', context: 'public/icons', to: 'icons' },
           { from: 'public/_locales', to: '_locales' },
           { from: 'rules.json' },
+          { from: 'public/open-svpflow-host.html', to: 'open-svpflow-host.html' },
         ],
       }),
       new HtmlWebpackPlugin({

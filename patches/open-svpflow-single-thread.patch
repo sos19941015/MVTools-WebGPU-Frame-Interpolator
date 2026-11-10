@@ -1,0 +1,303 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 01fc666..e86db71 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -14,15 +14,6 @@ version = "1.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
+ 
+-[[package]]
+-name = "crossbeam-channel"
+-version = "0.5.16"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d85363c37faeca707aef026efa9f3b34d077bce547e48f770770625c6013679e"
+-dependencies = [
+- "crossbeam-utils",
+-]
+-
+ [[package]]
+ name = "crossbeam-deque"
+ version = "0.8.7"
+@@ -54,41 +45,6 @@ version = "1.16.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
+ 
+-[[package]]
+-name = "futures-core"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7e3450815272ef58cec6d564423f6e755e25379b217b0bc688e295ba24df6b1d"
+-
+-[[package]]
+-name = "futures-task"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "037711b3d59c33004d3856fbdc83b99d4ff37a24768fa1be9ce3538a1cde4393"
+-
+-[[package]]
+-name = "futures-util"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "389ca41296e6190b48053de0321d02a77f32f8a5d2461dd38762c0593805c6d6"
+-dependencies = [
+- "futures-core",
+- "futures-task",
+- "pin-project-lite",
+- "slab",
+-]
+-
+-[[package]]
+-name = "js-sys"
+-version = "0.3.103"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "53b44bfcdb3f8d5837a46dae1ca9660a837176eee74a28b229bc626816589102"
+-dependencies = [
+- "cfg-if",
+- "futures-util",
+- "wasm-bindgen",
+-]
+-
+ [[package]]
+ name = "libloading"
+ version = "0.9.0"
+@@ -105,12 +61,6 @@ version = "1.21.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+ 
+-[[package]]
+-name = "pin-project-lite"
+-version = "0.2.17"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+-
+ [[package]]
+ name = "proc-macro2"
+ version = "1.0.106"
+@@ -137,7 +87,6 @@ checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+ dependencies = [
+  "either",
+  "rayon-core",
+- "wasm_sync",
+ ]
+ 
+ [[package]]
+@@ -148,7 +97,6 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+ dependencies = [
+  "crossbeam-deque",
+  "crossbeam-utils",
+- "wasm_sync",
+ ]
+ 
+ [[package]]
+@@ -157,12 +105,6 @@ version = "1.0.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+ 
+-[[package]]
+-name = "slab"
+-version = "0.4.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+-
+ [[package]]
+ name = "svpflow-capi"
+ version = "0.1.3"
+@@ -193,7 +135,6 @@ dependencies = [
+  "svpflow-core",
+  "svpflow1",
+  "wasm-bindgen",
+- "wasm-bindgen-rayon",
+ ]
+ 
+ [[package]]
+@@ -267,18 +208,6 @@ dependencies = [
+  "wasm-bindgen-shared",
+ ]
+ 
+-[[package]]
+-name = "wasm-bindgen-rayon"
+-version = "1.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9a16c60a56c81e4dc3b9c43d76ba5633e1c0278211d59a9cb07d61b6cd1c6583"
+-dependencies = [
+- "crossbeam-channel",
+- "js-sys",
+- "rayon",
+- "wasm-bindgen",
+-]
+-
+ [[package]]
+ name = "wasm-bindgen-shared"
+ version = "0.2.126"
+@@ -288,27 +217,6 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
+-[[package]]
+-name = "wasm_sync"
+-version = "0.1.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cff360cade7fec41ff0e9d2cda57fe58258c5f16def0e21302394659e6bbb0ea"
+-dependencies = [
+- "js-sys",
+- "wasm-bindgen",
+- "web-sys",
+-]
+-
+-[[package]]
+-name = "web-sys"
+-version = "0.3.103"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8622dcb61c0bcc9fffa6938bed81210af2da9a7e4a1a834b2e37a59b6dfb6141"
+-dependencies = [
+- "js-sys",
+- "wasm-bindgen",
+-]
+-
+ [[package]]
+ name = "windows-link"
+ version = "0.2.1"
+diff --git a/crates/svpflow-core/src/threads.rs b/crates/svpflow-core/src/threads.rs
+index 9e94999..aef044c 100644
+--- a/crates/svpflow-core/src/threads.rs
++++ b/crates/svpflow-core/src/threads.rs
+@@ -123,6 +123,7 @@ fn with<R>(f: impl FnOnce(&ThreadPool) -> R) -> R {
+     f(used.0.threads.as_ref().expect("pool"))
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+     if rayon::current_thread_index().is_some() {
+         f()
+@@ -131,6 +132,16 @@ pub fn run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+     }
+ }
+ 
++// Browser extensions do not get a Rayon worker pool unless they opt into
++// SharedArrayBuffer, COOP/COEP, and wasm-bindgen-rayon. The WASM package used
++// here deliberately avoids that deployment requirement, so execute the same
++// jobs synchronously instead of reaching Rayon’s unsupported thread runtime.
++#[cfg(target_arch = "wasm32")]
++pub fn run<R: Send>(f: impl FnOnce() -> R + Send) -> R {
++    f()
++}
++
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn join<A: Send, B: Send>(
+     a: impl FnOnce() -> A + Send,
+     b: impl FnOnce() -> B + Send,
+@@ -138,6 +149,14 @@ pub fn join<A: Send, B: Send>(
+     run(|| rayon::join(a, b))
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++pub fn join<A: Send, B: Send>(
++    a: impl FnOnce() -> A + Send,
++    b: impl FnOnce() -> B + Send,
++) -> (A, B) {
++    (a(), b())
++}
++
+ pub fn scope<'s, R: Send>(f: impl FnOnce(&Scope<'s>) -> R + Send) -> R {
+     run(|| rayon::scope(f))
+ }
+diff --git a/crates/svpflow-wasm/Cargo.toml b/crates/svpflow-wasm/Cargo.toml
+index a9d357c..5f9c989 100644
+--- a/crates/svpflow-wasm/Cargo.toml
++++ b/crates/svpflow-wasm/Cargo.toml
+@@ -16,7 +16,6 @@ svpflow1 = { path = "../svpflow1" }
+ 
+ [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+ wasm-bindgen = "0.2.126"
+-wasm-bindgen-rayon = { version = "1.3.0", features = ["no-bundler"] }
+ 
+ [lints.rust]
+ unsafe_code = "forbid"
+diff --git a/crates/svpflow-wasm/src/lib.rs b/crates/svpflow-wasm/src/lib.rs
+index de57153..94096ca 100644
+--- a/crates/svpflow-wasm/src/lib.rs
++++ b/crates/svpflow-wasm/src/lib.rs
+@@ -20,8 +20,6 @@ use svpflow_core::smooth_engine::{GpuJob, Output};
+ use svpflow1_vs::{Analyser, SuperBuilder, SuperFrame};
+ #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ use wasm_bindgen::prelude::*;
+-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+-pub use wasm_bindgen_rayon::init_thread_pool;
+ 
+ #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ #[wasm_bindgen]
+diff --git a/crates/svpflow-wasm/src/smoother.rs b/crates/svpflow-wasm/src/smoother.rs
+index acd2962..d06770e 100644
+--- a/crates/svpflow-wasm/src/smoother.rs
++++ b/crates/svpflow-wasm/src/smoother.rs
+@@ -1,7 +1,5 @@
+ use std::collections::BTreeMap;
+-use std::ops::Range;
+ 
+-use rayon::prelude::*;
+ use svpflow_core::smooth::{Frame, FrameMut, Plane, PlaneMut};
+ use svpflow_core::smooth_engine::{Engine, Job, Output, interleave_pel};
+ use svpflow_core::smooth_options::SourceInfo;
+@@ -216,56 +214,15 @@ impl Smoother {
+ 
+     fn render_job(&self, job: &Job, current: Frame<'_>, next: Frame<'_>, out: &mut [u8]) {
+         let blocks = job.blocks();
+-        let total = usize::try_from(blocks.end - blocks.start)
+-            .unwrap_or(1)
+-            .max(1);
+-        let parts = (rayon::current_num_threads() * 2).clamp(1, total);
+-        let bands: Vec<Range<i32>> = (0..parts)
+-            .map(|i| {
+-                let at = |i: usize| blocks.start + i32::try_from(i * total / parts).unwrap_or(0);
+-                at(i)..at(i + 1)
+-            })
+-            .filter(|band| !band.is_empty())
+-            .collect();
+         let luma = self.width * self.height;
+         let (y, chroma) = out.split_at_mut(luma);
+         let (u, v) = chroma.split_at_mut(luma / 4);
+-        let mut rest = [y, u, v];
+-        let mut offsets = [0usize; 3];
+         let pitches = [self.width, self.width / 2, self.width / 2];
+-        let mut work = Vec::with_capacity(bands.len());
+-        for band in bands {
+-            let [luma_rows, chroma_rows] = job.band_rows(band.clone());
+-            let rows = [&luma_rows, &chroma_rows, &chroma_rows];
+-            let slices: [&mut [u8]; 3] = std::array::from_fn(|p| {
+-                let start = rows[p].start * pitches[p];
+-                let end = (rows[p].end * pitches[p]).max(start);
+-                let plane = std::mem::take(&mut rest[p]);
+-                let (_, tail) =
+-                    plane.split_at_mut(start.saturating_sub(offsets[p]).min(plane.len()));
+-                let (band, after) = tail.split_at_mut((end - start).min(tail.len()));
+-                rest[p] = after;
+-                offsets[p] = end.max(offsets[p]);
+-                band
+-            });
+-            work.push((band, slices));
+-        }
+-        work.into_par_iter().for_each(|(band, [y, u, v])| {
+-            let mut dst = FrameMut {
+-                y: PlaneMut {
+-                    data: y,
+-                    pitch: pitches[0],
+-                },
+-                u: PlaneMut {
+-                    data: u,
+-                    pitch: pitches[1],
+-                },
+-                v: PlaneMut {
+-                    data: v,
+-                    pitch: pitches[2],
+-                },
+-            };
+-            job.render_band(&mut dst, current, next, band);
+-        });
++        let mut dst = FrameMut {
++            y: PlaneMut { data: y, pitch: pitches[0] },
++            u: PlaneMut { data: u, pitch: pitches[1] },
++            v: PlaneMut { data: v, pitch: pitches[2] },
++        };
++        job.render_band(&mut dst, current, next, blocks);
+     }
+ }

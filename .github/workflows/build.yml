@@ -2,7 +2,7 @@ name: Build and Package
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/open-svpflow-wasm]
   pull_request:
     branches: [main]
 
@@ -12,6 +12,15 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Prepare WASM toolchain
+        run: |
+          git -C vendor/open-svpflow apply ../../patches/open-svpflow-single-thread.patch
+          cd vendor/open-svpflow
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-pack --version 0.13.1 --locked
         
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,6 +48,15 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Prepare WASM toolchain
+        run: |
+          git -C vendor/open-svpflow apply ../../patches/open-svpflow-single-thread.patch
+          cd vendor/open-svpflow
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-pack --version 0.13.1 --locked
         
       - name: Setup Node.js
         uses: actions/setup-node@v4
