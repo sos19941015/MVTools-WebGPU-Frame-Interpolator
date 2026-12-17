@@ -1,4 +1,4 @@
-import { ANIME4K_BUTTON_CLASS } from '../constants';
+import { ANIME4K_BUTTON_CLASS, ANIME4K_APPLIED_ATTR } from '../constants';
 
 /**
  * OverlayManager
@@ -25,6 +25,8 @@ export class OverlayManager {
   // 用于标识 overlay host 元素的属性名
   private static readonly HOST_MARKER_ATTR = 'data-anime4k-overlay-host';
   private static readonly CANVAS_MARKER_ATTR = 'data-hopper-overlay-canvas';
+  // Tracks which video each overlay host belongs to, so cleanup can tell active overlays apart from orphaned ones.
+  private static readonly hostOwners = new WeakMap<Element, HTMLVideoElement>();
 
   /**
    * 创建并返回一个 OverlayManager 实例。
@@ -35,9 +37,17 @@ export class OverlayManager {
     // Extension reloads can orphan the old canvas after its content-script
     // context is destroyed. Restore the source video before creating a new UI.
     video.style.opacity = '';
-    video.removeAttribute('data-anime4k-applied');
+    video.removeAttribute(ANIME4K_APPLIED_ATTR);
+    // Only remove orphaned canvases. A canvas whose next sibling is a video that is
+    // still being enhanced must be kept: live sites (e.g. Bilibili Live) constantly
+    // insert short-lived <video> nodes for gift/entrance animations, and wiping the
+    // active canvas would leave the main video hidden (opacity: 0).
     document.querySelectorAll(`[${OverlayManager.CANVAS_MARKER_ATTR}]`).forEach(canvas => {
-      canvas.remove();
+      const owner = canvas.nextElementSibling;
+      const inUse = owner instanceof HTMLVideoElement && owner.hasAttribute(ANIME4K_APPLIED_ATTR);
+      if (!inUse) {
+        canvas.remove();
+      }
     });
 
     // 防御性检查：清理可能存在的旧 overlay host
@@ -45,17 +55,24 @@ export class OverlayManager {
     if (parent) {
       const existingHosts = parent.querySelectorAll(`[${OverlayManager.HOST_MARKER_ATTR}]`);
       existingHosts.forEach(host => {
+        if (OverlayManager.isActiveHost(host)) return;
         console.warn('[Anime4KWebExt] Detected orphaned overlay host, removing:', host);
         host.remove();
       });
     }
     // 同时检查 body 上可能残留的使用 'body' 策略的 host
     document.querySelectorAll(`body > [${OverlayManager.HOST_MARKER_ATTR}]`).forEach(host => {
+      if (OverlayManager.isActiveHost(host)) return;
       console.warn('[Anime4KWebExt] Detected orphaned overlay host on body, removing:', host);
       host.remove();
     });
 
     return new OverlayManager(video);
+  }
+
+  private static isActiveHost(host: Element): boolean {
+    const owner = OverlayManager.hostOwners.get(host);
+    return !!owner && owner.isConnected && owner.hasAttribute(ANIME4K_APPLIED_ATTR);
   }
 
   private constructor(video: HTMLVideoElement) {
@@ -64,6 +81,7 @@ export class OverlayManager {
     // 1. 创建 Host 元素并插入为视频的兄弟节点
     this.host = document.createElement('div');
     this.host.setAttribute(OverlayManager.HOST_MARKER_ATTR, ''); // 添加标记属性用于防御性检查
+    OverlayManager.hostOwners.set(this.host, video);
     this.host.style.position = 'absolute';
     this.host.style.pointerEvents = 'none'; // 默认不拦截事件
     this.host.style.zIndex = '2147483646'; // 略低于按钮
@@ -308,6 +326,7 @@ export class OverlayManager {
 
     this.video.removeEventListener('pointerenter', this.boundRevealOverlay);
     this.video = newVideo;
+    OverlayManager.hostOwners.set(this.host, newVideo);
     this.video.addEventListener('pointerenter', this.boundRevealOverlay);
 
     // 根据附加策略重新插入 host（detach 时已从 DOM 移除）
